@@ -1,15 +1,18 @@
 /* =========================================================
    call you — STAR GROUP | Service Worker (sw.js)
-   Auto-Update Cache untuk index.html, style.css & app.js
+   Auto-Update Cache untuk index.html, style.css & Modul JS
    ========================================================= */
 
-const CACHE_NAME = "callyou-stargroup-v3.2";
+const CACHE_NAME = "callyou-stargroup-v3.3";
 
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./style.css?v=20261201",
   "./app.js?v=20261201",
+  "./bpjs.js?v=20261201",
+  "./scalping.js?v=20261201",
+  "./investment.js?v=20261201",
   "./manifest.json",
   "./Gemini_Generated_Image_dbfrdndbfrdndbfr.jpeg"
 ];
