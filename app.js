@@ -1,8 +1,7 @@
 /* =========================================================
-   call you — STAR GROUP | Main Application Logic (app.js)
-   Anti-Flicker Live Chart + Dynamic Live % + Validated TP/SL
-   Live Macro (IHSG, USD/IDR, Gold) + Live News + Auto History
-   Pure GitHub Pages + Firebase RTDB Live Engine (Zero CORS Spam)
+   call you — STAR GROUP | Core Application & Shared Engine (app.js)
+   Auth, Firebase RTDB Listeners, IDX Helpers, Chart Modal,
+   History, News/Macro, Admin Studio & Global Bootstrap
    ========================================================= */
 
 const FIREBASE_WEB_API_KEY = "AIzaSyD8QSMhRk9Unxab2kzND-e8AG6AcO2QIbM";
@@ -331,10 +330,7 @@ function sinkronkanHitKeFirebaseHistory(payload) {
   } catch (_) {}
 }
 
-/* ----------------- LIVE DATA MERGER (FIREBASE SERVER-SIDE ENGINE) ----------------- */
-/* Catatan: Pemanggilan proxy publik (allorigins.win / codetabs.com) telah dinonaktifkan
-   untuk mencegah spam CORS error di Console browser. Data harga & berita live sepenuhnya
-   disuplai secara real-time oleh GitHub Actions ke Firebase RTDB. */
+/* ----------------- LIVE DATA MERGER (SHARED) ----------------- */
 
 function rekamTickLokal(ticker, price, tsSec = Math.floor(Date.now() / 1000)) {
   const tk = String(ticker || "").toUpperCase();
@@ -363,14 +359,6 @@ function rekamTickLokal(ticker, price, tsSec = Math.floor(Date.now() / 1000)) {
     if (buf.length > 90) buf.shift();
   }
   return buf;
-}
-
-async function fetchYahooLiveBrowser() {
-  return null;
-}
-
-async function fetchMacroQuoteLive() {
-  return null;
 }
 
 async function sinkronkanMacroQuotesClient() {
@@ -455,83 +443,6 @@ function getMergedLiveSignal(item, modeOverride = null) {
   };
 }
 
-function getMergedLiveScalp(s) {
-  if (!s || !s.ticker) return s;
-  const tk = String(s.ticker).toUpperCase();
-  const cached = clientLiveCache[tk];
-
-  const basePrice = Number(s.harga_sekarang || 0);
-  const cLive = Number(cached?.harga_live || 0);
-  const livePx = cLive > 0 ? cLive : basePrice;
-
-  const initPct = Number(s.persen_harian || 0);
-  const inferredPrevClose = Number(s.prev_close || s.harga_close || cached?.prev_close || 0) > 0
-    ? Number(s.prev_close || s.harga_close || cached?.prev_close)
-    : (basePrice > 0 && (1 + initPct / 100) !== 0 ? Math.round(basePrice / (1 + initPct / 100)) : basePrice);
-
-  let persenHarian = initPct;
-  if (typeof cached?.persen_live === "number" && (cLive > 0 || cached.persen_live !== 0)) {
-    persenHarian = cached.persen_live;
-  } else if (cLive > 0 && inferredPrevClose > 0 && cLive !== inferredPrevClose) {
-    persenHarian = Number((((cLive - inferredPrevClose) / inferredPrevClose) * 100).toFixed(2));
-  }
-
-  let lonjakan5m = Number(s.lonjakan_5m || 0);
-  const cachedSeries = Array.isArray(cached?.intraday_series) ? cached.intraday_series : [];
-  const fbSeries = Array.isArray(s.intraday_series) ? s.intraday_series : [];
-  const intra = cachedSeries.length >= fbSeries.length && cachedSeries.length >= 2
-    ? cachedSeries
-    : fbSeries;
-
-  if (intra.length >= 2) {
-    const prevBar = Number(intra[intra.length - 2]?.price || intra[intra.length - 2] || 0);
-    const lastBar = Number(intra[intra.length - 1]?.price || intra[intra.length - 1] || 0);
-    if (prevBar > 0 && lastBar > 0) {
-      lonjakan5m = Number((((lastBar - prevBar) / prevBar) * 100).toFixed(2));
-    }
-  }
-
-  const rawEntry = Number(s.area_beli_max || livePx || basePrice);
-  const { entry, tp: tp1, sl } = kalibrasiLevelTpsl(rawEntry, s.target_tp1, s.cut_loss, "SCALPING");
-  const tick = getIdxTick(entry);
-  const risk = Math.max(tick * 2, entry - sl);
-
-  let tp2 = roundToIdxTick(Number(s.target_tp2 || 0), "ceil");
-  if (tp2 <= tp1) {
-    tp2 = tp1 + Math.max(tick * 2, Math.ceil((risk * 1.0) / tick) * tick);
-  }
-
-  const highPx = Math.max(livePx, Number(cached?.high_today || 0), Number(s.high_today || 0));
-  const lowCandidates = [livePx, Number(cached?.low_today || 0), Number(s.low_today || 0)].filter(v => v > 0);
-  const lowPx = lowCandidates.length > 0 ? Math.min(...lowCandidates) : livePx;
-  const statusLiveTpsl = deteksiHitTpslKronologis(
-    intra,
-    tp1,
-    sl,
-    highPx,
-    lowPx,
-    isMarketOpenWIB() ? "LIVE MARKET" : "SESI AKTIF"
-  );
-
-  return {
-    ...s,
-    prev_close: inferredPrevClose,
-    harga_sekarang: livePx,
-    harga_open: Number(cached?.harga_open || s.harga_open || 0),
-    high_today: highPx,
-    low_today: lowPx,
-    persen_harian: persenHarian,
-    lonjakan_5m: lonjakan5m,
-    area_beli_max: entry,
-    target_tp1: tp1,
-    target_tp2: tp2,
-    cut_loss: sl,
-    status_live_tpsl: statusLiveTpsl,
-    live_updated_wib: cached?.live_updated_wib || s.live_updated_wib || "",
-    intraday_series: intra
-  };
-}
-
 async function sinkronkanLiveMarketClient(force = false) {
   if (!currentUser || !listenersStarted) return;
   const now = Date.now();
@@ -540,7 +451,6 @@ async function sinkronkanLiveMarketClient(force = false) {
   lastClientSyncMs = now;
   initialClientSyncDone = true;
 
-  // Catat tick lokal dari data terbaru Firebase agar grafik tetap mulus tanpa fetch proxy
   (appState.daftar_sinyal || []).forEach(sig => {
     const px = Number(sig?.harga_live || sig?.harga_close || 0);
     if (sig?.ticker && px > 0) rekamTickLokal(sig.ticker, px);
@@ -555,9 +465,9 @@ async function sinkronkanLiveMarketClient(force = false) {
   });
 
   if (force) {
-    renderKartu(true);
-    renderScalping(true);
-    renderInvestment(true);
+    if (typeof renderKartu === "function") renderKartu(true);
+    if (typeof renderScalping === "function") renderScalping(true);
+    if (typeof renderInvestment === "function") renderInvestment(true);
     renderHistory();
     perbaruiModalChartLive();
   }
@@ -571,7 +481,6 @@ async function sinkronkanBeritaLiveClient(force = false) {
   if (!force && now - lastNewsSyncClientMs < 180000) return;
   lastNewsSyncClientMs = now;
 
-  // Berita kurasi & pasar otomatis disinkronkan dari node Firebase `bpjs_news`
   perbaruiTampilanBeritaDanMakro();
 }
 
@@ -583,9 +492,17 @@ function hubungiAdminWA(konteks = "bantuan") {
   let pesan = "";
 
   if (konteks === "aktivasi") {
-    pesan = `Halo Admin STAR GROUP, saya ingin aktivasi akses aplikasi *call you*.\n\nNama: ${nama}\nEmail Google: ${email}\nPilihan Paket: (Minggu / Bulan / Tahun)`;
+    pesan = `Halo Admin STAR GROUP, saya ingin aktivasi akses aplikasi *call you*.
+
+Nama: ${nama}
+Email Google: ${email}
+Pilihan Paket: (Minggu / Bulan / Tahun)`;
   } else if (konteks === "perpanjang") {
-    pesan = `Halo Admin STAR GROUP, masa aktif akun *call you* saya telah berakhir dan saya ingin memperpanjang.\n\nNama: ${nama}\nEmail Google: ${email}\nPerpanjangan: (Minggu / Bulan / Tahun)`;
+    pesan = `Halo Admin STAR GROUP, masa aktif akun *call you* saya telah berakhir dan saya ingin memperpanjang.
+
+Nama: ${nama}
+Email Google: ${email}
+Perpanjangan: (Minggu / Bulan / Tahun)`;
   } else {
     pesan = `Halo Admin STAR GROUP, saya pengguna *call you* (${email}) membutuhkan bantuan.`;
   }
@@ -1052,7 +969,6 @@ function bukaModalChart(sinyal) {
     modalLivePollTimer = null;
   }
 
-  // Ambil data terkini dari state Firebase yang sedang aktif tanpa proxy luar
   const syncModalFromFirebaseState = () => {
     if (!activeModalChartMeta || document.getElementById("modal-signal-chart")?.classList.contains("hidden")) return;
     const rawBpjs = (appState.daftar_sinyal || []).find(x => String(x.ticker || "").toUpperCase() === ticker);
@@ -1067,7 +983,7 @@ function bukaModalChart(sinyal) {
       activeModalChartMeta.highToday = m.high_today;
       activeModalChartMeta.lowToday = m.low_today;
       activeModalChartMeta.intradaySeries = m.intraday_series;
-    } else if (rawScalp) {
+    } else if (rawScalp && typeof getMergedLiveScalp === "function") {
       const m = getMergedLiveScalp(rawScalp);
       activeModalChartMeta.live = m.harga_sekarang;
       activeModalChartMeta.open = m.harga_open || activeModalChartMeta.open;
@@ -1272,9 +1188,9 @@ function setFilterHarga(nominal) {
   if (inScalp) inScalp.value = maxHargaFilter > 0 ? maxHargaFilter : "";
   if (inInv) inInv.value = maxHargaFilter > 0 ? maxHargaFilter : "";
   perbaruiTampilanFilterHarga();
-  renderKartu();
-  renderScalping();
-  renderInvestment();
+  if (typeof renderKartu === "function") renderKartu();
+  if (typeof renderScalping === "function") renderScalping();
+  if (typeof renderInvestment === "function") renderInvestment();
 }
 
 function onInputMaxHarga(val) {
@@ -1287,9 +1203,9 @@ function onInputMaxHarga(val) {
   if (inScalp && Number(inScalp.value) !== maxHargaFilter) inScalp.value = maxHargaFilter > 0 ? maxHargaFilter : "";
   if (inInv && Number(inInv.value) !== maxHargaFilter) inInv.value = maxHargaFilter > 0 ? maxHargaFilter : "";
   perbaruiTampilanFilterHarga();
-  renderKartu();
-  renderScalping();
-  renderInvestment();
+  if (typeof renderKartu === "function") renderKartu();
+  if (typeof renderScalping === "function") renderScalping();
+  if (typeof renderInvestment === "function") renderInvestment();
 }
 
 function perbaruiTampilanFilterHarga() {
@@ -1309,7 +1225,7 @@ function perbaruiTampilanFilterHarga() {
   });
 }
 
-/* ----------------- SCORING & EVALUASI ----------------- */
+/* ----------------- SHARED WINRATE HELPER ----------------- */
 
 function getStatistikWinrateEmiten(ticker) {
   const allHist = normalizeHistoryItems();
@@ -1329,72 +1245,6 @@ function getStatistikWinrateEmiten(ticker) {
     sl,
     total
   };
-}
-
-function evaluasiKelayakanBPJS(item) {
-  const wrStat = getStatistikWinrateEmiten(item.ticker);
-  const isAvoid = String(item.sinyal || "").toUpperCase() === "AVOID";
-
-  let ptsWinrate = 24;
-  if (wrStat.hasHistory) {
-    ptsWinrate = (wrStat.winrate / 100) * 40;
-  }
-
-  const dom = Number(item.dominasi_top3 || 0);
-  const ptsBandar = dom >= 45
-    ? Math.min(30, 22 + ((dom - 45) / 25) * 8)
-    : Math.max(0, (dom / 45) * 18);
-
-  const selisih = Number(item.selisih_modal_persen ?? 0);
-  let ptsModal = 0;
-  if (selisih <= 0) ptsModal = 20;
-  else if (selisih <= 3) ptsModal = 20 - (selisih / 3) * 5;
-  else ptsModal = Math.max(0, 10 - (selisih - 3) * 3);
-
-  const valM = Number(item.nilai_transaksi_miliar || 0);
-  const ptsLikuiditas = valM >= 5
-    ? Math.min(10, 7 + ((valM - 5) / 20) * 3)
-    : Math.max(0, (valM / 5) * 4);
-
-  const skor = Math.round(ptsWinrate + ptsBandar + ptsModal + ptsLikuiditas);
-  const lolosWinrate = !wrStat.hasHistory || wrStat.winrate >= 70;
-  const layak = !isAvoid && lolosWinrate && skor >= 75;
-
-  return { skor, layak, wrStat };
-}
-
-function evaluasiKelayakanScalp(s) {
-  const wrStat = getStatistikWinrateEmiten(s.ticker);
-  const lonjakan5m = Number(s.lonjakan_5m || 0);
-  const persenHarian = Number(s.persen_harian || 0);
-
-  const momentumValid = lonjakan5m > 0 && persenHarian >= -0.5;
-
-  let ptsWinrate = 24;
-  if (wrStat.hasHistory) {
-    ptsWinrate = (wrStat.winrate / 100) * 40;
-  }
-
-  const relVol = Number(s.lonjakan_volume || 0);
-  const statusUpper = String(s.status_scalp || "").toUpperCase();
-  const statusBonus = statusUpper === "HOT BREAKOUT" ? 12 : statusUpper === "SCALP READY" ? 9 : 4;
-  const volPts = relVol >= 2.0
-    ? Math.min(18, 13 + ((relVol - 2.0) / 3.0) * 5)
-    : Math.max(0, (relVol / 2.0) * 9);
-  const ptsMomentum = momentumValid ? (statusBonus + volPts) : 0;
-
-  const ptsVwap = s.above_vwap ? 20 : 5;
-
-  const valM = Number(s.nilai_transaksi_miliar || 0);
-  const ptsLikuiditas = valM >= 1.5
-    ? Math.min(10, 7 + ((valM - 1.5) / 8.5) * 3)
-    : Math.max(0, (valM / 1.5) * 4);
-
-  const skor = Math.round(ptsWinrate + ptsMomentum + ptsVwap + ptsLikuiditas);
-  const lolosWinrate = !wrStat.hasHistory || wrStat.winrate >= 70;
-  const layak = momentumValid && lolosWinrate && skor >= 75;
-
-  return { skor, layak, wrStat };
 }
 
 /* ----------------- FIREBASE AUTH & SUBSCRIPTION GATE ----------------- */
@@ -1688,7 +1538,7 @@ function mulaiRealtimeDatabaseListeners(user) {
     const data = snap.val();
     if (data) {
       appState = data;
-      perbaruiTampilanSinyal();
+      if (typeof perbaruiTampilanSinyal === "function") perbaruiTampilanSinyal();
       renderHistory();
       sinkronkanLiveMarketClient(true);
       if (isAdminUser) renderAdminMonitor();
@@ -1704,7 +1554,7 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (data) {
       scalpState = data;
     }
-    renderScalping();
+    if (typeof renderScalping === "function") renderScalping();
     renderHistory();
     sinkronkanLiveMarketClient(true);
     if (isAdminUser) renderAdminMonitor();
@@ -1719,7 +1569,7 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (data) {
       investmentState = data;
     }
-    renderInvestment();
+    if (typeof renderInvestment === "function") renderInvestment();
     renderHistory();
     sinkronkanLiveMarketClient(true);
     if (isAdminUser) renderAdminMonitor();
@@ -1732,8 +1582,8 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (isLoggingOut || !currentUser) return;
     historyRawData = snap.val();
     renderHistory();
-    renderKartu(true);
-    renderScalping(true);
+    if (typeof renderKartu === "function") renderKartu(true);
+    if (typeof renderScalping === "function") renderScalping(true);
   }, (err) => {
     if (isLoggingOut || !currentUser || !firebase.auth().currentUser) return;
     catatClientError("BPJS", "Gagal membaca node bpjs_history", err.message);
@@ -1745,9 +1595,9 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (data) {
       newsState = data;
       perbaruiTampilanBeritaDanMakro();
-      perbaruiTampilanSinyal();
-      renderScalping(true);
-      renderInvestment(true);
+      if (typeof perbaruiTampilanSinyal === "function") perbaruiTampilanSinyal();
+      if (typeof renderScalping === "function") renderScalping(true);
+      if (typeof renderInvestment === "function") renderInvestment(true);
       if (isAdminUser) renderAdminMonitor();
     }
   }, (err) => {
@@ -2257,254 +2107,6 @@ function renderAdminMonitor() {
   }).join("");
 }
 
-/* ----------------- RENDER: INVESTMENT (+50%) ----------------- */
-
-function renderInvestment(silentUpdate = false) {
-  const container = document.getElementById("container-investment");
-  const badgeEl = document.getElementById("badge-investment");
-  const tglEl = document.getElementById("inv-tanggal-bursa");
-  const regimeEl = document.getElementById("inv-regime-badge");
-  const stratEl = document.getElementById("inv-ringkasan-strategi");
-  const katalisBox = document.getElementById("box-katalis-korporasi");
-  if (!container) return;
-
-  const animClass = !silentUpdate && !renderedOnceFlags.inv ? " animate-card" : "";
-  const listRaw = Array.isArray(investmentState.daftar_investment) ? investmentState.daftar_investment : [];
-  if (badgeEl) badgeEl.textContent = String(listRaw.length);
-
-  if (tglEl) {
-    const jamInv = formatWaktuWIB(investmentState.updated_at);
-    tglEl.textContent = investmentState.tanggal_bursa && investmentState.tanggal_bursa !== "-"
-      ? `Acuan: ${investmentState.tanggal_bursa} • ${jamInv}`
-      : "Acuan: -";
-  }
-
-  if (regimeEl) {
-    const reg = investmentState.macro_regime || newsState.regime || "NORMAL";
-    const rScore = investmentState.macro_risk_score || newsState.risk_score || 3;
-    regimeEl.textContent = `${reg} • RISK ${rScore}/10`;
-    regimeEl.className = (investmentState.shock_halt || newsState.shock_halt)
-      ? "self-start sm:self-center px-3 py-1 rounded-full text-[10px] font-mono font-bold bg-rose-500/15 text-rose-400 border border-rose-500/40 shrink-0"
-      : "self-start sm:self-center px-3 py-1 rounded-full text-[10px] font-mono font-bold bg-[#0D2B20] text-[#00D67E] border border-[#1B4B39] shrink-0";
-  }
-
-  if (stratEl) {
-    stratEl.textContent = investmentState.ringkasan_strategi || "Seleksi saham berpotensi +50% hingga multibagger berbasis katalis akuisisi/backdoor, rights issue injeksi aset, dan pertumbuhan EPS.";
-  }
-
-  const pilarFilter = document.getElementById("filter-inv-pilar")?.value || "ALL";
-  const statusFilter = document.getElementById("filter-inv-status")?.value || "ALL";
-
-  const mergedList = listRaw.map(rawItem => getMergedLiveSignal(rawItem, "INVESTMENT"));
-
-  const filtered = mergedList.filter(item => {
-    const harga = Number(item.harga_live || item.harga_close || 0);
-    const matchHarga = maxHargaFilter === 0 || (harga > 0 && harga <= maxHargaFilter);
-    const matchPilar = pilarFilter === "ALL" || String(item.pilar_utama || "").toUpperCase() === pilarFilter;
-    const matchStatus = statusFilter === "ALL" || String(item.status_kelayakan || "").toUpperCase() === statusFilter;
-    return matchHarga && matchPilar && matchStatus;
-  });
-
-  setElText("count-investment-list", `${filtered.length} emiten`);
-
-  if (investmentState.shock_halt || newsState.shock_halt) {
-    container.innerHTML = `
-      <div class="md:col-span-2 bg-surface border border-rose-500/40 rounded-2xl p-8 text-center space-y-2">
-        <span class="inline-block px-3 py-1 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30 text-[10px] font-mono font-bold">AKUMULASI DITAHAN — MACRO RISK GUARD</span>
-        <p class="text-sm font-bold text-white">Rencana Akumulasi Jangka Menengah Ditunda Sementara</p>
-        <p class="text-xs text-slate-400 max-w-lg mx-auto">${newsState.ringkasan_makro || "Terdeteksi volatilitas atau tekanan makro."}</p>
-      </div>`;
-  } else if (filtered.length === 0) {
-    container.innerHTML = `
-      <div class="md:col-span-2 bg-surface border border-stroke rounded-2xl p-10 text-center space-y-2">
-        <p class="text-sm font-bold text-slate-200">
-          ${maxHargaFilter > 0 ? `Tidak Ada Kandidat Investment dengan Harga ≤ ${formatIdr(maxHargaFilter)}` : "Belum Ada Kandidat Investment (+50% / Multibagger)"}
-        </p>
-        <p class="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-          Ubah filter pilar/harga atau tunggu pembaruan jadwal berikutnya.
-        </p>
-      </div>`;
-  } else {
-    renderedOnceFlags.inv = true;
-    container.innerHTML = filtered.map((item, idx) => {
-      const isHigh = String(item.status_kelayakan || "").toUpperCase().includes("HIGH");
-      const isHitTp = item.status_live_tpsl === "HIT TP";
-      const isHitSl = item.status_live_tpsl === "HIT SL";
-
-      const badgeKelayakan = isHitTp
-        ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-        : isHitSl
-        ? "bg-rose-500 text-white border-rose-500"
-        : isHigh
-        ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-        : "bg-[#0D2B20] text-[#00D67E] border-[#1B4B39]";
-
-      const badgeLabel = isHitTp
-        ? "HIT TP ✓"
-        : isHitSl
-        ? "HIT SL ✕"
-        : (isHigh ? "BUY +50%" : "ACCUMULATE");
-
-      const ret1mStr = typeof item.ret_1m_pct === "number"
-        ? `<span class="${item.ret_1m_pct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'} font-bold">${item.ret_1m_pct >= 0 ? '+' : ''}${item.ret_1m_pct}%</span>`
-        : `<span class="text-slate-400">-</span>`;
-      const ret3mStr = typeof item.ret_3m_pct === "number"
-        ? `<span class="${item.ret_3m_pct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'} font-bold">${item.ret_3m_pct >= 0 ? '+' : ''}${item.ret_3m_pct}%</span>`
-        : `<span class="text-slate-400">-</span>`;
-
-      const series = item.riwayat_harga || null;
-      const intradaySeries = item.intraday_series || item.series_intraday || null;
-      const livePx = Number(item.harga_live || item.harga_close || 0);
-      const closePrev = Number(item.harga_close || 0);
-
-      let livePct = Number(item.persen_live ?? 0);
-      if (livePx > 0 && closePrev > 0 && livePx !== closePrev && livePct === 0) {
-        livePct = Number((((livePx - closePrev) / closePrev) * 100).toFixed(2));
-      } else if (livePct === 0 && typeof item.persen_naik === "number" && item.persen_naik !== 0) {
-        livePct = item.persen_naik;
-      }
-
-      const chartHtml = buatChartSinyalSVG(`inv_${item.ticker}_${idx}`, {
-        ticker: item.ticker,
-        price: livePx,
-        pct: livePct,
-        tone: isHitSl || livePct < -0.5 ? "rose" : "mint",
-        series,
-        intradaySeries,
-        signalPayload: {
-          ticker: item.ticker,
-          strategyType: "INVESTMENT",
-          badge: badgeLabel,
-          subtitle: `${item.label_pilar || "Katalis Korporasi"} • ${item.horizon_estimasi || "2 - 6 Bulan"}`,
-          close: item.harga_close,
-          live: livePx,
-          open: item.harga_open || 0,
-          pct: livePct,
-          entry: item.area_akumulasi_max || item.harga_close,
-          tp: item.target_tp_50,
-          sl: item.batas_invalidasi_sl,
-          reason: item.katalis_korporasi || "-",
-          series,
-          intradaySeries
-        }
-      });
-
-      return `
-        <article class="signal-card bg-surface border border-stroke rounded-2xl p-4 sm:p-5 space-y-3.5${animClass} flex flex-col justify-between">
-          <div class="space-y-3.5">
-            <div class="flex items-start justify-between gap-2.5">
-              <div class="flex items-center gap-3 min-w-0">
-                <div class="h-10 w-10 shrink-0 rounded-xl bg-white text-[#080D0B] font-mono font-extrabold text-xs flex items-center justify-center shadow-sm">
-                  ${escapeHtmlAttr(item.ticker)}
-                </div>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <h3 class="text-lg font-extrabold font-mono text-white tracking-tight">${item.ticker}</h3>
-                    <span class="text-xs font-mono font-bold ${livePct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(livePct)}</span>
-                    <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-200">${formatIdr(livePx)}</span>
-                    <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono font-bold text-[#00D67E]">SKOR ${item.skor_multibagger || 75}/100</span>
-                  </div>
-                  <p class="text-[11px] text-slate-400 truncate mt-0.5">${escapeHtmlAttr(item.label_pilar || "Katalis Korporasi")} • ${escapeHtmlAttr(item.horizon_estimasi || "2 - 6 Bulan")}</p>
-                </div>
-              </div>
-              <span class="px-3 py-1 text-[10px] font-mono font-extrabold rounded-lg border shrink-0 ${badgeKelayakan}">${badgeLabel}</span>
-            </div>
-
-            ${chartHtml}
-
-            <div class="grid grid-cols-3 gap-2 text-xs font-mono">
-              <div class="bg-canvas border border-stroke rounded-xl p-2.5">
-                <span class="text-[10px] text-slate-400 block">Akumulasi</span>
-                <strong class="text-white text-xs block mt-0.5">${formatIdr(item.area_akumulasi_max || item.harga_close)}</strong>
-                <span class="text-[9px] text-[#00D67E] block">Live ${formatIdr(livePx)}</span>
-              </div>
-              <div class="bg-[#0D2B20] border border-[#184E3A] rounded-xl p-2.5">
-                <span class="text-[10px] text-slate-300 block">Target +50%</span>
-                <strong class="text-[#00E58B] text-xs block mt-0.5">${formatIdr(item.target_tp_50)}</strong>
-                <span class="text-[9px] text-[#00D67E]/80">+25%: ${formatIdr(item.target_tp_25)}</span>
-              </div>
-              <div class="bg-[#2B1218] border border-[#4C1D28] rounded-xl p-2.5">
-                <span class="text-[10px] text-slate-300 block">Cut Loss SL</span>
-                <strong class="text-rose-400 text-xs block mt-0.5">${formatIdr(item.batas_invalidasi_sl)}</strong>
-                <span class="text-[9px] text-rose-300/80">1B ${ret1mStr} • 3B ${ret3mStr}</span>
-              </div>
-            </div>
-
-            <div class="bg-canvas border border-stroke px-3.5 py-3 rounded-xl space-y-1.5">
-              <div>
-                <span class="text-[10px] font-mono uppercase tracking-wider text-[#00D67E] font-bold block">Katalis Korporasi</span>
-                <p class="text-xs text-slate-200 leading-relaxed">${item.katalis_korporasi || "-"}</p>
-              </div>
-              <div class="pt-1 border-t border-stroke">
-                <span class="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block">Risiko Utama</span>
-                <p class="text-[11px] text-slate-300 leading-relaxed">${item.risiko_utama || "-"}</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-stroke text-xs">
-            <button type="button" onclick="salinPlanInvestment('${item.ticker}')" class="bg-elevated hover:bg-stroke border border-stroke text-slate-200 font-semibold px-3.5 py-1.5 rounded-full transition">
-              Salin Plan
-            </button>
-            <div class="flex items-center gap-2.5 font-mono text-[11px]">
-              <a href="https://www.tradingview.com/chart/?symbol=IDX:${item.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">TradingView ↗</a>
-              <span class="text-slate-600">|</span>
-              <a href="https://stockbit.com/symbol/${item.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">Stockbit ↗</a>
-            </div>
-          </div>
-        </article>`;
-    }).join("");
-  }
-
-  if (katalisBox) {
-    const newsCorp = Array.isArray(investmentState.katalis_berita_terdeteksi) ? investmentState.katalis_berita_terdeteksi : [];
-    katalisBox.innerHTML = `
-      <div class="flex items-center justify-between gap-2 border-b border-stroke pb-2.5">
-        <div>
-          <h3 class="text-xs sm:text-sm font-bold text-white">Berita Katalis Korporasi</h3>
-          <p class="text-[11px] text-slate-400">Akuisisi, rights issue / injeksi aset, & pertumbuhan laba</p>
-        </div>
-        <span class="text-[10px] font-mono text-slate-400">${newsCorp.length} berita</span>
-      </div>
-      ${newsCorp.length === 0
-        ? `<p class="text-xs text-slate-400 py-2">Belum ada berita katalis korporasi khusus pada siklus terakhir.</p>`
-        : `<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            ${newsCorp.map(n => `
-              <div class="bg-canvas border border-stroke rounded-xl p-3 flex flex-col justify-between gap-2">
-                <div>
-                  <p class="text-xs font-bold text-white leading-snug">${escapeHtmlAttr(n.judul || "-")}</p>
-                  <p class="text-[11px] text-slate-400 mt-1 line-clamp-2">${escapeHtmlAttr(n.desc || "")}</p>
-                </div>
-                <div class="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1 border-t border-stroke">
-                  <span>${escapeHtmlAttr(n.sumber || "Berita")} • ${escapeHtmlAttr(n.waktu || "")}</span>
-                  ${n.link ? `<a href="${escapeHtmlAttr(n.link)}" target="_blank" rel="noopener" class="text-[#00D67E] hover:underline">Sumber ↗</a>` : ""}
-                </div>
-              </div>`).join("")}
-          </div>`
-      }`;
-  }
-}
-
-function salinPlanInvestment(ticker) {
-  const raw = (investmentState.daftar_investment || []).find(x => x.ticker === ticker);
-  if (!raw) return;
-  const item = getMergedLiveSignal(raw, "INVESTMENT");
-  const teks = [
-    `INVESTMENT (+50% / MULTIBAGGER) — call you (STAR GROUP)`,
-    `Tanggal Call: ${item.tanggal_call || investmentState.tanggal_bursa || '-'} (${item.jam_call || '-'})`,
-    `Emiten: ${item.ticker} [${item.status_kelayakan || 'ACCUMULATE WATCH'} • Skor ${item.skor_multibagger || 75}/100]`,
-    `Pilar Katalis: ${item.label_pilar || item.pilar_utama || '-'}`,
-    `Harga Live / Acuan: ${formatIdr(item.harga_live || item.harga_close)} (${formatPersenDinamis(item.persen_live)}) | EPS: ${item.eps_status || '-'}`,
-    `Area Akumulasi Bertahap: ${formatIdr(item.area_akumulasi_min)} – ${formatIdr(item.area_akumulasi_max)}`,
-    `Target Bertahap: +25% (${formatIdr(item.target_tp_25)}) | +50% (${formatIdr(item.target_tp_50)}) | Multibagger (${formatIdr(item.target_multibagger)})`,
-    `Batas Invalidasi / SL: ${formatIdr(item.batas_invalidasi_sl)} | Horizon: ${item.horizon_estimasi || '2 - 6 Bulan'}`,
-    `Katalis: ${item.katalis_korporasi || '-'}`,
-    `Risiko: ${item.risiko_utama || '-'}`
-  ].join("\n");
-  navigator.clipboard.writeText(teks);
-  showToast(`Plan Investment ${ticker} disalin.`, "ok");
-}
-
 /* ----------------- RENDER: BERITA & MAKRO ----------------- */
 
 function buatBannerFallbackBerita(isShock, isPos, sumberText, hiddenAwal = false) {
@@ -2684,375 +2286,6 @@ function perbaruiTampilanBeritaDanMakro() {
   }).join("");
 }
 
-/* ----------------- RENDER: SINYAL 09:00 & SCALPING ----------------- */
-
-function perbaruiTampilanSinyal() {
-  const isHalted = Boolean(appState.shock_halt || newsState.shock_halt);
-  const validCount = isHalted ? 0 : (appState.daftar_sinyal || []).filter(s => s.sinyal === "VALID BPJS").length;
-  const avgDom = (!isHalted && (appState.daftar_sinyal || []).length > 0)
-    ? (appState.daftar_sinyal.reduce((acc, s) => acc + (s.dominasi_top3 || 0), 0) / appState.daftar_sinyal.length).toFixed(1)
-    : 0;
-
-  const statValid = document.getElementById("stat-valid");
-  if (statValid) {
-    if (isHalted) {
-      statValid.textContent = "HALT";
-      statValid.className = "text-lg sm:text-2xl font-mono font-bold text-rose-400";
-      setElText("stat-valid-sub", "Risk Guard");
-    } else {
-      statValid.textContent = validCount;
-      statValid.className = "text-lg sm:text-2xl font-mono font-bold text-[#00D67E]";
-      setElText("stat-valid-sub", "Siap 09:00");
-    }
-  }
-
-  setElText("stat-dom", `${avgDom}%`);
-  setElText("label-eod", appState.tanggal_bursa || "-");
-
-  renderKartu();
-  renderFunnel();
-}
-
-function renderRekomendasiScalping(listByPrice, animClass = "") {
-  const box = document.getElementById("box-rekomendasi-scalp");
-  if (!box) return;
-
-  const isHalted = Boolean(appState.shock_halt || newsState.shock_halt);
-  const riskScore = Number(newsState.risk_score || 3);
-
-  if (isHalted || riskScore >= 7) {
-    box.innerHTML = `
-      <div class="bg-surface border border-stroke rounded-2xl p-4 sm:p-5 space-y-2">
-        <div class="flex items-center justify-between gap-2 flex-wrap">
-          <span class="text-xs font-extrabold text-white uppercase tracking-wider">Rekomendasi Utama Scalping</span>
-          <span class="px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/40 text-[10px] font-mono font-bold text-rose-400">STANDBY • RISK ${riskScore}/10</span>
-        </div>
-        <p class="text-xs text-slate-400">Rekomendasi utama dikosongkan sementara karena risiko makro level ${riskScore}/10.</p>
-      </div>`;
-    return;
-  }
-
-  const candidates = listByPrice
-    .map(s => ({ item: s, eval: evaluasiKelayakanScalp(s) }))
-    .filter(x => x.eval.layak)
-    .sort((a, b) => b.eval.skor - a.eval.skor || (b.item.lonjakan_volume || 0) - (a.item.lonjakan_volume || 0))
-    .slice(0, 2);
-
-  if (candidates.length === 0) {
-    box.innerHTML = "";
-    return;
-  }
-
-  const callDate = scalpState.tanggal && scalpState.tanggal !== "-" ? scalpState.tanggal : "-";
-  const callTime = scalpState.updated_wib && scalpState.updated_wib !== "-" ? scalpState.updated_wib : "-";
-
-  box.innerHTML = `
-    <div class="flex items-end justify-between px-1">
-      <div>
-        <h3 class="text-base font-extrabold text-white">Rekomendasi Utama Scalping</h3>
-        <p class="text-xs text-slate-400">Setup Intraday Skor ≥ 75/100 (R:R ≥ 1 : 1,4)</p>
-      </div>
-      <span class="px-2.5 py-0.5 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[10px] font-mono font-bold text-[#00D67E]">
-        ${candidates.length} PILIHAN
-      </span>
-    </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      ${candidates.map(({ item: s, eval: ev }, idx) => {
-        const wrLabel = ev.wrStat.hasHistory
-          ? `WR ${ev.wrStat.winrate}% (${ev.wrStat.tp}/${ev.wrStat.total})`
-          : `Skor ${ev.skor}/100`;
-        const itemCallDate = s.tanggal_call || callDate;
-        const itemCallTime = s.jam_call || callTime;
-        const series = s.series_intraday || s.riwayat_harga || null;
-        const livePct = Number(s.persen_harian || 0);
-        const isHitTp = s.status_live_tpsl === "HIT TP";
-        const isHitSl = s.status_live_tpsl === "HIT SL";
-        const badgeLabel = isHitTp ? "HIT TP ✓" : isHitSl ? "HIT SL ✕" : "BUY";
-        const badgeClass = isHitSl
-          ? "bg-rose-500 text-white"
-          : "bg-[#00D67E] text-[#05140E]";
-
-        const chartHtml = buatChartSinyalSVG(`scalp_rec_${s.ticker}_${idx}`, {
-          ticker: s.ticker,
-          price: s.harga_sekarang,
-          pct: livePct,
-          tone: isHitSl || livePct < 0 ? "rose" : "mint",
-          compact: true,
-          series,
-          intradaySeries: s.intraday_series || s.series_intraday || null,
-          signalPayload: {
-            ticker: s.ticker,
-            strategyType: "SCALPING",
-            badge: "BUY SCALP",
-            subtitle: `Radar Scalping • ${itemCallDate} ${itemCallTime} • Vol ${s.lonjakan_volume}x`,
-            close: s.prev_close || s.harga_sekarang,
-            live: s.harga_sekarang,
-            open: s.harga_open || 0,
-            pct: livePct,
-            entry: s.area_beli_max,
-            tp: s.target_tp1,
-            sl: s.cut_loss,
-            reason: s.catatan || "-",
-            series,
-            intradaySeries: s.intraday_series || s.series_intraday || null
-          }
-        });
-        return `
-          <div class="signal-card bg-surface border border-[#1E4A39] rounded-2xl p-4 space-y-3${animClass}">
-            <div class="flex items-start justify-between gap-2.5">
-              <div class="flex items-center gap-3 min-w-0">
-                <div class="h-10 w-10 shrink-0 rounded-xl bg-white text-[#080D0B] font-mono font-extrabold text-xs flex items-center justify-center">
-                  ${escapeHtmlAttr(s.ticker)}
-                </div>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="text-lg font-extrabold font-mono text-white">${s.ticker}</span>
-                    <span class="text-xs font-mono font-bold ${livePct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(livePct)}</span>
-                    <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-[#00D67E]">${wrLabel}</span>
-                  </div>
-                  <p class="text-[11px] font-mono text-slate-400 truncate">${itemCallDate} • ${itemCallTime} • Vol ${s.lonjakan_volume}x</p>
-                </div>
-              </div>
-              <span class="px-3 py-1 rounded-lg ${badgeClass} text-[11px] font-mono font-extrabold shrink-0">${badgeLabel}</span>
-            </div>
-
-            ${chartHtml}
-
-            <div class="grid grid-cols-3 gap-2 text-xs font-mono items-end">
-              <div>
-                <span class="text-[11px] text-slate-400 block">Entry</span>
-                <strong class="text-white text-sm font-extrabold block mt-0.5">${formatIdr(s.area_beli_max)}</strong>
-              </div>
-              <div>
-                <span class="text-[11px] text-slate-400 block mb-1">Target TP</span>
-                <span class="inline-block w-full text-center bg-[#0D2B20] border border-[#184E3A] text-[#00E58B] font-bold py-1 px-2 rounded-lg text-xs">${formatIdr(s.target_tp1)}</span>
-              </div>
-              <div>
-                <span class="text-[11px] text-slate-400 block mb-1">Cut Loss SL</span>
-                <span class="inline-block w-full text-center bg-[#2B1218] border border-[#4C1D28] text-rose-400 font-bold py-1 px-2 rounded-lg text-xs">${formatIdr(s.cut_loss)}</span>
-              </div>
-            </div>
-          </div>`;
-      }).join("")}
-    </div>`;
-}
-
-function renderScalping(silentUpdate = false) {
-  const container = document.getElementById("container-scalping");
-  const badgeSession = document.getElementById("scalp-session-badge");
-  const updatedEl = document.getElementById("scalp-updated-wib");
-  const badgePill = document.getElementById("badge-scalp");
-  const navDot = document.getElementById("scalp-nav-dot");
-  const liveDot = document.getElementById("scalp-live-dot");
-  if (!container) return;
-
-  const animClass = !silentUpdate && !renderedOnceFlags.scalp ? " animate-card" : "";
-  const isLive = scalpState.session_code === "SESI_1" || scalpState.session_code === "SESI_2";
-  const listRaw = Array.isArray(scalpState.daftar_scalping)
-    ? scalpState.daftar_scalping.map(getMergedLiveScalp)
-    : [];
-
-  if (badgeSession) {
-    badgeSession.textContent = scalpState.session_label || "MENUNGGU SESI BURSA";
-    badgeSession.className = isLive
-      ? "px-3 py-1 rounded-full text-[10px] font-mono font-bold bg-[#0D2B20] text-[#00D67E] border border-[#1B4B39]"
-      : "px-3 py-1 rounded-full text-[10px] font-mono font-bold bg-elevated text-amber-300 border border-stroke";
-  }
-
-  if (badgePill) {
-    badgePill.textContent = listRaw.length > 0 ? `${listRaw.length}` : (isLive ? "LIVE" : "STANDBY");
-  }
-
-  if (navDot) {
-    navDot.className = isLive
-      ? "h-2 w-2 rounded-full bg-[#00D67E] animate-pulse"
-      : "h-2 w-2 rounded-full bg-amber-400";
-  }
-
-  if (liveDot) {
-    liveDot.className = isLive
-      ? "h-2.5 w-2.5 rounded-full bg-[#00D67E] animate-ping"
-      : "h-2.5 w-2.5 rounded-full bg-amber-400";
-  }
-
-  const callDate = scalpState.tanggal && scalpState.tanggal !== "-" ? scalpState.tanggal : "-";
-  const callTime = scalpState.updated_wib && scalpState.updated_wib !== "-" ? scalpState.updated_wib : "-";
-
-  if (updatedEl) {
-    updatedEl.textContent = callTime !== "-"
-      ? `Call Signal: ${callDate} • ${callTime}`
-      : "Menunggu pemindaian sesi aktif...";
-  }
-
-  const listByPrice = listRaw.filter(s => {
-    const harga = Number(s.harga_sekarang || 0);
-    return maxHargaFilter === 0 || (harga > 0 && harga <= maxHargaFilter);
-  });
-
-  renderRekomendasiScalping(listByPrice, animClass);
-
-  const filterVal = document.getElementById("filter-scalp-status")?.value || "ALL";
-  const list = listByPrice.filter(s => filterVal === "ALL" || s.status_scalp === filterVal);
-
-  setElText("count-reguler-scalp", `${list.length} emiten`);
-
-  if (list.length === 0) {
-    container.innerHTML = `
-      <div class="md:col-span-2 bg-surface border border-stroke rounded-2xl p-10 text-center space-y-2">
-        <p class="text-sm font-bold text-slate-200">
-          ${maxHargaFilter > 0 ? `Tidak Ada Sinyal Scalping dengan Harga ≤ ${formatIdr(maxHargaFilter)}` : "Belum Ada Lonjakan Intraday Terdeteksi"}
-        </p>
-        <p class="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-          Radar memindai arus transaksi 5 menit dan rasio volume selama sesi BEI (09:00 – 15:50 WIB).
-        </p>
-      </div>`;
-    return;
-  }
-
-  renderedOnceFlags.scalp = true;
-  container.innerHTML = list.map((s, idx) => {
-    const isHot = s.status_scalp === "HOT BREAKOUT";
-    const isReady = s.status_scalp === "SCALP READY";
-    const ev = evaluasiKelayakanScalp(s);
-    const isHitTp = s.status_live_tpsl === "HIT TP";
-    const isHitSl = s.status_live_tpsl === "HIT SL";
-
-    const badgeStyle = isHitTp
-      ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-      : isHitSl
-      ? "bg-rose-500 text-white border-rose-500"
-      : !ev.layak
-      ? "bg-rose-500/15 text-rose-400 border-rose-500/40"
-      : isHot
-      ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-      : isReady
-      ? "bg-[#0D2B20] text-[#00D67E] border-[#1B4B39]"
-      : "bg-elevated text-amber-300 border-stroke";
-
-    const badgeText = isHitTp
-      ? "HIT TP ✓"
-      : isHitSl
-      ? "HIT SL ✕"
-      : !ev.layak
-      ? "HOLD / WAIT"
-      : (isHot ? "BUY HOT" : s.status_scalp);
-
-    const harga = Number(s.harga_sekarang || 1);
-    const livePct = Number(s.persen_harian || 0);
-    const m5Pct = Number(s.lonjakan_5m || 0);
-    const m5Label = `${m5Pct >= 0 ? "+" : ""}${m5Pct.toFixed(2)}%`;
-    const itemCallDate = s.tanggal_call || callDate;
-    const itemCallTime = s.jam_call || callTime;
-    const series = s.series_intraday || s.riwayat_harga || null;
-
-    const chartHtml = buatChartSinyalSVG(`scalp_${s.ticker}_${idx}`, {
-      ticker: s.ticker,
-      price: harga,
-      pct: livePct,
-      tone: isHitSl || livePct < 0 ? "rose" : (isHitTp || isHot || isReady ? "mint" : "amber"),
-      series,
-      intradaySeries: s.intraday_series || s.series_intraday || null,
-      signalPayload: {
-        ticker: s.ticker,
-        strategyType: "SCALPING",
-        badge: badgeText,
-        subtitle: `Scalping Intraday • Vol ${s.lonjakan_volume}x • VWAP ${s.vwap}`,
-        close: s.prev_close || harga,
-        live: harga,
-        open: s.harga_open || 0,
-        pct: livePct,
-        entry: s.area_beli_max,
-        tp: s.target_tp1,
-        sl: s.cut_loss,
-        reason: s.catatan || "-",
-        series,
-        intradaySeries: s.intraday_series || s.series_intraday || null
-      }
-    });
-
-    return `
-      <article class="signal-card bg-surface border border-stroke rounded-2xl p-4 sm:p-5 space-y-3.5${animClass}">
-        <div class="flex justify-between items-start gap-2.5">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="h-10 w-10 shrink-0 rounded-xl bg-white text-[#080D0B] font-mono font-extrabold text-xs flex items-center justify-center shadow-sm">
-              ${escapeHtmlAttr(s.ticker)}
-            </div>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <h3 class="text-lg font-extrabold font-mono text-white tracking-tight">${s.ticker}</h3>
-                <span class="text-xs font-mono font-bold ${livePct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(livePct)}</span>
-                <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-200">${formatIdr(harga)}</span>
-              </div>
-              <p class="text-[11px] font-mono text-slate-400 truncate mt-0.5">
-                5m: <span class="${m5Pct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${m5Label}</span> • Vol ${s.lonjakan_volume}x • VWAP ${s.vwap}
-              </p>
-            </div>
-          </div>
-          <span class="px-3 py-1 text-[10px] font-mono font-extrabold rounded-lg border shrink-0 ${badgeStyle}">${badgeText}</span>
-        </div>
-
-        ${chartHtml}
-
-        <div class="grid grid-cols-3 gap-2 text-xs font-mono items-end">
-          <div>
-            <span class="text-[11px] text-slate-400 block">Entry (Max)</span>
-            <strong class="text-white text-sm font-extrabold block mt-0.5">${formatIdr(s.area_beli_max)}</strong>
-            <span class="text-[9px] text-slate-400">Live ${formatIdr(harga)}</span>
-          </div>
-          <div>
-            <span class="text-[11px] text-slate-400 block mb-1">Target TP</span>
-            <span class="inline-block w-full text-center bg-[#0D2B20] border border-[#184E3A] text-[#00E58B] font-bold py-1.5 px-2 rounded-lg text-xs">${formatIdr(s.target_tp1)}</span>
-            <span class="text-[9px] text-slate-400 block text-center mt-0.5">TP2: ${formatIdr(s.target_tp2)}</span>
-          </div>
-          <div>
-            <span class="text-[11px] text-slate-400 block mb-1">Cut Loss SL</span>
-            <span class="inline-block w-full text-center bg-[#2B1218] border border-[#4C1D28] text-rose-400 font-bold py-1.5 px-2 rounded-lg text-xs">${formatIdr(s.cut_loss)}</span>
-            <span class="text-[9px] text-slate-400 block text-center mt-0.5">Skor ${ev.skor}/100</span>
-          </div>
-        </div>
-
-        <div class="bg-canvas border border-stroke px-3.5 py-2.5 rounded-xl">
-          <p class="text-xs text-slate-300 leading-relaxed">${s.catatan || "-"}</p>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stroke text-xs">
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="salinSinyalScalping('${s.ticker}')" class="bg-elevated hover:bg-stroke border border-stroke text-slate-200 font-semibold px-3.5 py-1.5 rounded-full transition">
-              Salin Sinyal
-            </button>
-            <span class="text-[10px] font-mono text-slate-500">${itemCallDate} • ${itemCallTime}</span>
-          </div>
-          <div class="flex items-center gap-2.5 font-mono text-[11px]">
-            <a href="https://www.tradingview.com/chart/?symbol=IDX:${s.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">TradingView ↗</a>
-            <span class="text-slate-600">|</span>
-            <a href="https://stockbit.com/symbol/${s.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">Stockbit ↗</a>
-          </div>
-        </div>
-      </article>`;
-  }).join("");
-}
-
-function salinSinyalScalping(ticker) {
-  const raw = (scalpState.daftar_scalping || []).find(x => x.ticker === ticker);
-  if (!raw) return;
-  const s = getMergedLiveScalp(raw);
-  const ev = evaluasiKelayakanScalp(s);
-  const tpPct = s.area_beli_max > 0 ? (((s.target_tp1 - s.area_beli_max) / s.area_beli_max) * 100).toFixed(2) : "0.00";
-  const slPct = s.area_beli_max > 0 ? (((s.cut_loss - s.area_beli_max) / s.area_beli_max) * 100).toFixed(2) : "0.00";
-  const teks = [
-    `RADAR SCALPING LIVE — call you (STAR GROUP)`,
-    `Tanggal Call: ${s.tanggal_call || scalpState.tanggal || '-'} (${s.jam_call || scalpState.updated_wib || '-'})`,
-    `Emiten: ${s.ticker} [${s.status_scalp} • ${s.status_live_tpsl} • Skor ${ev.skor}/100]`,
-    `Harga Live: ${formatIdr(s.harga_sekarang)} (${formatPersenDinamis(s.persen_harian)} | 5m: ${s.lonjakan_5m >= 0 ? '+' : ''}${s.lonjakan_5m}% | Vol: ${s.lonjakan_volume}x)`,
-    `Batas Max Beli: ${formatIdr(s.area_beli_max)}`,
-    `TP1 (+${tpPct}%): ${formatIdr(s.target_tp1)} | TP2: ${formatIdr(s.target_tp2)}`,
-    `Cut Loss / SL (${slPct}%): ${formatIdr(s.cut_loss)}`,
-    `Catatan: ${s.catatan}`
-  ].join("\n");
-  navigator.clipboard.writeText(teks);
-  showToast(`Sinyal scalping ${ticker} disalin.`, "ok");
-}
-
 /* ----------------- RENDER: HISTORY ----------------- */
 
 function normalizeHistoryItems() {
@@ -3111,7 +2344,7 @@ function normalizeHistoryItems() {
     });
   };
 
-  // 1. Gabungkan Sinyal BPJS Live (termasuk yang baru HIT TP / HIT SL)
+  // 1. Gabungkan Sinyal BPJS Live
   if (Array.isArray(appState.daftar_sinyal) && appState.daftar_sinyal.length > 0) {
     const jamBpjs = formatWaktuWIB(appState.updated_at);
     appState.daftar_sinyal.forEach(s => {
@@ -3130,8 +2363,8 @@ function normalizeHistoryItems() {
     });
   }
 
-  // 2. Gabungkan Radar Scalping Live (yang sudah HIT TP / HIT SL langsung masuk Riwayat)
-  if (Array.isArray(scalpState.daftar_scalping) && scalpState.daftar_scalping.length > 0) {
+  // 2. Gabungkan Radar Scalping Live
+  if (Array.isArray(scalpState.daftar_scalping) && scalpState.daftar_scalping.length > 0 && typeof getMergedLiveScalp === "function") {
     const tglScalp = scalpState.tanggal && scalpState.tanggal !== "-" ? scalpState.tanggal : getWIBDateStr();
     const jamScalp = scalpState.updated_wib && scalpState.updated_wib !== "-" ? scalpState.updated_wib : formatWaktuWIB(new Date().toISOString());
     scalpState.daftar_scalping.forEach(s => {
@@ -3158,7 +2391,7 @@ function normalizeHistoryItems() {
     });
   }
 
-  // 3. Gabungkan Investment (+50%) Live jika menyentuh TP atau SL
+  // 3. Gabungkan Investment (+50%) Live
   if (Array.isArray(investmentState.daftar_investment) && investmentState.daftar_investment.length > 0) {
     const tglInv = investmentState.tanggal_bursa && investmentState.tanggal_bursa !== "-" ? investmentState.tanggal_bursa : getWIBDateStr();
     investmentState.daftar_investment.forEach(s => {
@@ -3339,7 +2572,7 @@ function gantiMenu(tab) {
     }
   });
   if (tab === "investment") {
-    renderInvestment(true);
+    if (typeof renderInvestment === "function") renderInvestment(true);
     sinkronkanLiveMarketClient(true);
   }
   if (tab === "history") renderHistory();
@@ -3365,482 +2598,20 @@ function toggleDetailEmiten(ticker) {
   } else {
     expandedCards.add(ticker);
   }
-  renderKartu(true);
-}
-
-function salinPlanEmiten(ticker) {
-  const rawItem = (appState.daftar_sinyal || []).find(s => s.ticker === ticker);
-  if (!rawItem) return;
-  const item = getMergedLiveSignal(rawItem, "BPJS");
-  const tanggalCall = item.tanggal_call || appState.tanggal_bursa || "-";
-  const jamCall = formatWaktuWIB(appState.updated_at);
-  const ev = evaluasiKelayakanBPJS(item);
-  const tpPct = item.max_beli_pagi > 0 ? (((item.target_tp - item.max_beli_pagi) / item.max_beli_pagi) * 100).toFixed(2) : "0.00";
-  const slPct = item.max_beli_pagi > 0 ? (((item.cut_loss - item.max_beli_pagi) / item.max_beli_pagi) * 100).toFixed(2) : "0.00";
-  const openLine = item.harga_open > 0
-    ? `Open 09:00 WIB: ${formatIdr(item.harga_open)} (${item.status_gap} • Gap ${item.selisih_gap_persen >= 0 ? '+' : ''}${item.selisih_gap_persen}%)`
-    : `Open 09:00 WIB: Menunggu Sesi Buka`;
-
-  const teks = [
-    `call you — STAR GROUP`,
-    `Tanggal Call: ${tanggalCall} (${jamCall})`,
-    `Emiten: ${item.ticker} (${item.sinyal} • ${item.status_live_tpsl} • Skor ${ev.skor}/100)`,
-    `Status Akumulasi: ${item.status_bandar} (Dominasi Top 3: ${item.dominasi_top3}%)`,
-    `Close / Avg Bandar: ${formatIdr(item.harga_close)} / Rp ${item.buy_avg_bandar}`,
-    openLine,
-    `Batas Max Beli 09:00: ${formatIdr(item.max_beli_pagi)}`,
-    `Target TP (+${tpPct}%): ${formatIdr(item.target_tp)}`,
-    `Cut Loss / SL (${slPct}%): ${formatIdr(item.cut_loss)}`,
-    `Analisis: ${item.alasan}`,
-    `Disclaimer: "Kita akan kaya bersama" — Jika TP bersyukur, jika SL disiplin risiko & jangan menghina kami.`
-  ].join("\n");
-  navigator.clipboard.writeText(teks);
-  showToast(`Rencana trading ${ticker} disalin.`, "ok");
-}
-
-function salinSemuaValid() {
-  if (appState.shock_halt || newsState.shock_halt) {
-    showToast("Sinyal sedang ditahan oleh sistem proteksi makro.", "err");
-    return;
-  }
-  const validList = (appState.daftar_sinyal || [])
-    .filter(s => s.sinyal === "VALID BPJS" || s.sinyal === "WATCHLIST")
-    .map(s => getMergedLiveSignal(s, "BPJS"));
-  if (validList.length === 0) {
-    showToast("Belum ada sinyal Valid atau Watchlist untuk disalin.", "err");
-    return;
-  }
-  const header = `WATCHLIST EKSEKUSI 09:00 WIB — call you | STAR GROUP (Call ${appState.tanggal_bursa})\n\n`;
-  const body = validList.map(i =>
-    `${i.ticker} [${i.sinyal} • ${i.status_live_tpsl}] | Max Beli: ${i.max_beli_pagi} | TP: ${i.target_tp} | SL: ${i.cut_loss} | Dom Top 3: ${i.dominasi_top3}%`
-  ).join("\n");
-  navigator.clipboard.writeText(header + body);
-  showToast(`${validList.length} sinyal berhasil disalin.`, "ok");
-}
-
-function cekGapOpen() {
-  sinkronkanLiveMarketClient(true);
-  showToast("Menyinkronkan harga pembukaan 09:00 WIB dari Firebase...", "info");
-}
-
-/* ----------------- RENDER: BPJS KARTU & FUNNEL ----------------- */
-
-function renderRekomendasiBPJS(listByPrice, animClass = "") {
-  const box = document.getElementById("box-rekomendasi-bpjs");
-  if (!box) return;
-
-  const isHalted = Boolean(appState.shock_halt || newsState.shock_halt);
-  const riskScore = Number(newsState.risk_score || 3);
-
-  if (isHalted || riskScore >= 7) {
-    box.innerHTML = `
-      <div class="bg-surface border border-stroke rounded-2xl p-4 sm:p-5 space-y-2">
-        <div class="flex items-center justify-between gap-2 flex-wrap">
-          <span class="text-xs font-extrabold text-white uppercase tracking-wider">Rekomendasi Utama</span>
-          <span class="px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/40 text-[10px] font-mono font-bold text-rose-400">STANDBY • RISK ${riskScore}/10</span>
-        </div>
-        <p class="text-xs text-slate-400">Rekomendasi utama dikosongkan sementara karena risiko makro level ${riskScore}/10.</p>
-      </div>`;
-    return;
-  }
-
-  const candidates = listByPrice
-    .map(item => ({ item: getMergedLiveSignal(item, "BPJS"), eval: evaluasiKelayakanBPJS(item) }))
-    .filter(x => x.eval.layak)
-    .sort((a, b) => b.eval.skor - a.eval.skor || (b.item.dominasi_top3 || 0) - (a.item.dominasi_top3 || 0))
-    .slice(0, 2);
-
-  if (candidates.length === 0) {
-    box.innerHTML = "";
-    return;
-  }
-
-  const jamUpdateWIB = formatWaktuWIB(appState.updated_at);
-
-  box.innerHTML = `
-    <div class="flex items-end justify-between px-1">
-      <div>
-        <h2 class="text-base sm:text-lg font-extrabold text-white tracking-tight">Rekomendasi Utama</h2>
-        <p class="text-xs text-slate-400">Prioritas Akumulasi Bandar Terbaik (Skor ≥ 75/100)</p>
-      </div>
-      <span class="px-2.5 py-1 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[10px] font-mono font-bold text-[#00D67E]">
-        ${candidates.length} PILIHAN
-      </span>
-    </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      ${candidates.map(({ item, eval: ev }, idx) => {
-        const tanggalCall = item.tanggal_call || appState.tanggal_bursa || "-";
-        const wrLabel = ev.wrStat.hasHistory
-          ? `WR ${ev.wrStat.winrate}% (${ev.wrStat.tp}/${ev.wrStat.total})`
-          : `Skor ${ev.skor}/100`;
-        const series = item.riwayat_harga || null;
-        const intradaySeries = item.intraday_series || null;
-        const livePx = Number(item.harga_live || item.harga_close || 0);
-        const openPx = Number(item.harga_open || 0);
-        const livePct = Number(item.persen_live ?? item.persen_naik ?? 0);
-        const isHitTp = item.status_live_tpsl === "HIT TP";
-        const isHitSl = item.status_live_tpsl === "HIT SL";
-        const badgeLabel = isHitTp ? "HIT TP ✓" : isHitSl ? "HIT SL ✕" : "BUY";
-        const badgeClass = isHitSl
-          ? "bg-rose-500 text-white"
-          : "bg-[#00D67E] text-[#05140E]";
-
-        const chartHtml = buatChartSinyalSVG(`bpjs_rec_${item.ticker}_${idx}`, {
-          ticker: item.ticker,
-          price: livePx,
-          pct: livePct,
-          tone: isHitSl || livePct < 0 ? "rose" : "mint",
-          compact: true,
-          series,
-          intradaySeries,
-          signalPayload: {
-            ticker: item.ticker,
-            strategyType: "BPJS",
-            badge: "BUY PRIORITAS",
-            subtitle: `${item.status_bandar || "Akumulasi Bandar"} • Dom Top 3: ${item.dominasi_top3}%`,
-            close: item.harga_close,
-            live: livePx,
-            open: openPx,
-            pct: livePct,
-            entry: item.max_beli_pagi,
-            tp: item.target_tp,
-            sl: item.cut_loss,
-            reason: item.alasan || "-",
-            series,
-            intradaySeries
-          }
-        });
-        return `
-          <div class="signal-card bg-surface border border-[#1F4E3C] rounded-2xl p-4 sm:p-5 space-y-3.5${animClass}">
-            <div class="flex items-start justify-between gap-2.5">
-              <div class="flex items-center gap-3 min-w-0">
-                <div class="h-10 w-10 shrink-0 rounded-xl bg-white text-[#080D0B] font-mono font-extrabold text-xs flex items-center justify-center shadow-sm">
-                  ${escapeHtmlAttr(item.ticker)}
-                </div>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="text-lg font-extrabold font-mono text-white">${item.ticker}</span>
-                    <span class="text-xs font-mono font-bold ${livePct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(livePct)}</span>
-                    <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-[#00D67E]">${wrLabel}</span>
-                  </div>
-                  <p class="text-[11px] text-slate-400 truncate mt-0.5">
-                    ${escapeHtmlAttr(item.status_bandar || "Akumulasi Bandar")} • Dom ${item.dominasi_top3}%
-                  </p>
-                </div>
-              </div>
-              <span class="px-3 py-1 rounded-lg ${badgeClass} text-[11px] font-mono font-extrabold shrink-0">${badgeLabel}</span>
-            </div>
-
-            ${chartHtml}
-
-            <div class="grid grid-cols-3 gap-2 text-xs font-mono items-end">
-              <div>
-                <span class="text-[11px] text-slate-400 block">Entry</span>
-                <strong class="text-white text-sm font-extrabold block mt-0.5">${formatAngkaLokal(item.max_beli_pagi)}</strong>
-                ${openPx > 0 ? `<span class="text-[9px] text-[#00D67E] block">Open ${formatAngkaLokal(openPx)}</span>` : ""}
-              </div>
-              <div>
-                <span class="text-[11px] text-slate-400 block mb-1">Target TP</span>
-                <span class="inline-block w-full text-center bg-[#0D2B20] border border-[#184E3A] text-[#00E58B] font-bold py-1 px-2 rounded-lg text-xs">${formatAngkaLokal(item.target_tp)}</span>
-              </div>
-              <div>
-                <span class="text-[11px] text-slate-400 block mb-1">Cut Loss SL</span>
-                <span class="inline-block w-full text-center bg-[#2B1218] border border-[#4C1D28] text-rose-400 font-bold py-1 px-2 rounded-lg text-xs">${formatAngkaLokal(item.cut_loss)}</span>
-              </div>
-            </div>
-
-            <div class="flex items-center justify-between pt-2 border-t border-stroke text-[11px] font-mono text-slate-400">
-              <span>Call: ${tanggalCall} • ${jamUpdateWIB}</span>
-              <button type="button" onclick="salinPlanEmiten('${item.ticker}')" class="text-[#00D67E] font-bold hover:underline">Salin Plan</button>
-            </div>
-          </div>`;
-      }).join("")}
-    </div>`;
-}
-
-function renderKartu(silentUpdate = false) {
-  const container = document.getElementById("container-sinyal");
-  if (!container) return;
-
-  const isHalted = Boolean(appState.shock_halt || newsState.shock_halt);
-  const animClass = !silentUpdate && !renderedOnceFlags.bpjs ? " animate-card" : "";
-
-  const listByPrice = (appState.daftar_sinyal || []).filter(item => {
-    const harga = Number(item.harga_close || 0);
-    return maxHargaFilter === 0 || (harga > 0 && harga <= maxHargaFilter);
-  });
-
-  renderRekomendasiBPJS(listByPrice, animClass);
-
-  if (isHalted) {
-    setElText("count-reguler-bpjs", "0 emiten (HALT)");
-    container.innerHTML = `
-      <div class="bg-surface border border-rose-500/40 rounded-2xl p-8 text-center space-y-3">
-        <span class="inline-block px-3 py-1 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30 text-xs font-mono font-bold">
-          ENTRY PAGI DINONAKTIFKAN SEMENTARA
-        </span>
-        <h3 class="text-base font-bold text-white">${newsState.headline_utama || appState.shock_headline || "Terdeteksi Guncangan Ekonomi / Pasar"}</h3>
-        <p class="text-xs text-slate-300 max-w-lg mx-auto leading-relaxed">
-          ${newsState.ringkasan_makro || appState.shock_reason || "Sistem proteksi makro menahan sinyal beli."}
-        </p>
-        <div class="pt-2">
-          <button type="button" onclick="gantiMenu('berita')" class="bg-elevated hover:bg-stroke border border-stroke text-white text-xs font-semibold px-4 py-2 rounded-full transition">
-            Lihat Berita & Makro →
-          </button>
-        </div>
-      </div>`;
-    return;
-  }
-
-  const filterStatus = document.getElementById("filter-status")?.value || "ALL";
-  const list = listByPrice.filter(item =>
-    filterStatus === "ALL" || item.sinyal === filterStatus
-  );
-
-  setElText("count-reguler-bpjs", `${list.length} emiten`);
-
-  if (list.length === 0) {
-    container.innerHTML = `
-      <div class="bg-surface border border-stroke rounded-2xl p-10 text-center space-y-2">
-        <p class="text-sm font-bold text-slate-200">
-          ${maxHargaFilter > 0 ? `Tidak Ada Sinyal dengan Harga ≤ ${formatIdr(maxHargaFilter)}` : "Menunggu Pembaruan Otomatis 08:00 WIB"}
-        </p>
-        <p class="text-xs text-slate-400">
-          ${maxHargaFilter > 0 ? "Naikkan batas filter harga atau pilih Semua." : "Sinyal diperbarui otomatis sebelum pembukaan pasar."}
-        </p>
-      </div>`;
-    return;
-  }
-
-  renderedOnceFlags.bpjs = true;
-  const jamUpdateWIB = formatWaktuWIB(appState.updated_at);
-
-  container.innerHTML = list.map((rawItem, idx) => {
-    const item = getMergedLiveSignal(rawItem, "BPJS");
-    const isValid = item.sinyal === "VALID BPJS";
-    const isWatch = item.sinyal === "WATCHLIST";
-    const isAvoid = item.sinyal === "AVOID";
-    const isHitTp = item.status_live_tpsl === "HIT TP";
-    const isHitSl = item.status_live_tpsl === "HIT SL";
-
-    const badgeStyle = isHitTp
-      ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-      : isHitSl
-      ? "bg-rose-500 text-white border-rose-500"
-      : isValid
-      ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-      : isWatch
-      ? "bg-amber-400/15 text-amber-300 border-amber-400/40"
-      : "bg-rose-500/15 text-rose-400 border-rose-500/40";
-
-    const badgeLabel = isHitTp
-      ? "HIT TP ✓"
-      : isHitSl
-      ? "HIT SL ✕"
-      : (isValid ? "BUY" : item.sinyal);
-
-    const tanggalCall = item.tanggal_call || appState.tanggal_bursa || "-";
-    const ev = evaluasiKelayakanBPJS(item);
-    const wrText = ev.wrStat.hasHistory ? `WR ${ev.wrStat.winrate}% (${ev.wrStat.tp}/${ev.wrStat.total})` : `Skor ${ev.skor}/100`;
-    const isOpenDetail = expandedCards.has(item.ticker);
-    const series = item.riwayat_harga || null;
-    const intradaySeries = item.intraday_series || null;
-
-    const openPx = Number(item.harga_open || 0);
-    const livePx = Number(item.harga_live || item.harga_close || 0);
-    const displayPct = Number(item.persen_live ?? item.persen_naik ?? 0);
-    const chartTone = isHitSl || isAvoid || displayPct < 0 ? "rose" : isWatch ? "amber" : "mint";
-
-    let gapBadgeClass = "bg-elevated text-slate-300 border-stroke";
-    let gapBadgeText = "MENUNGGU 09:00";
-    let gapDescText = "Otomatis terisi saat pembukaan bursa 09:00 WIB.";
-
-    if (openPx > 0 || livePx !== Number(item.harga_close || 0)) {
-      const gapPctStr = `${item.selisih_gap_persen >= 0 ? "+" : ""}${item.selisih_gap_persen}%`;
-      if (item.status_gap === "LAYAK BELI" || openPx === 0) {
-        gapBadgeClass = isHitSl
-          ? "bg-rose-500/15 text-rose-400 border-rose-500/40"
-          : "bg-[#0D2B20] text-[#00D67E] border-[#1B4B39]";
-        gapBadgeText = isHitTp ? "HIT TP ✓" : isHitSl ? "HIT SL ✕" : (openPx > 0 ? "LAYAK BELI" : "LIVE TRACKING");
-        gapDescText = openPx > 0
-          ? `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) • Live: ${formatIdr(livePx)} (${item.status_live_tpsl})`
-          : `Harga Live: ${formatIdr(livePx)} (${formatPersenDinamis(displayPct)}) • ${item.status_live_tpsl}`;
-      } else {
-        gapBadgeClass = "bg-rose-500/15 text-rose-400 border-rose-500/40";
-        gapBadgeText = "LEWATI GAP";
-        gapDescText = `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) melewati Max Entry ${formatIdr(item.max_beli_pagi)}.`;
-      }
-    }
-
-    const chartHtml = buatChartSinyalSVG(`bpjs_main_${item.ticker}_${idx}`, {
-      ticker: item.ticker,
-      price: livePx,
-      pct: displayPct,
-      tone: chartTone,
-      series,
-      intradaySeries,
-      signalPayload: {
-        ticker: item.ticker,
-        strategyType: "BPJS",
-        badge: isValid ? "BUY" : item.sinyal,
-        subtitle: `${item.status_bandar || "Akumulasi Bandar"} • Dom Top 3: ${item.dominasi_top3}%`,
-        close: item.harga_close,
-        live: livePx,
-        open: openPx,
-        pct: displayPct,
-        entry: item.max_beli_pagi,
-        tp: item.target_tp,
-        sl: item.cut_loss,
-        reason: item.alasan || "-",
-        series,
-        intradaySeries
-      }
-    });
-
-    const buyersHtml = (item.top_buyers || []).map(b => `
-      <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
-        <span class="font-mono font-bold text-[#00D67E]">${b.kode} <span class="text-slate-400 font-normal">@${b.buy_avg} (${b.avg_order_juta || 0}jt)</span></span>
-        <span class="font-mono text-slate-200">+${b.net_miliar}M</span>
-      </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
-
-    const sellersHtml = (item.top_sellers || []).map(s => `
-      <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
-        <span class="font-mono font-bold text-rose-400">${s.kode}</span>
-        <span class="font-mono text-slate-300">${s.net_miliar}M</span>
-      </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
-
-    return `
-      <article class="signal-card bg-surface border border-stroke rounded-2xl p-4 sm:p-5 space-y-3.5${animClass}">
-        <div class="flex justify-between items-start gap-2.5">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="h-10 w-10 shrink-0 rounded-xl bg-white text-[#080D0B] font-mono font-extrabold text-xs flex items-center justify-center shadow-sm">
-              ${escapeHtmlAttr(item.ticker)}
-            </div>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <h2 class="text-lg sm:text-xl font-extrabold font-mono text-white tracking-tight">${item.ticker}</h2>
-                <span class="text-xs font-mono font-bold ${displayPct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(displayPct)}</span>
-                <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-200">${formatIdr(livePx)}</span>
-                <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-300">${wrText}</span>
-              </div>
-              <p class="text-xs text-slate-400 truncate mt-0.5">
-                ${escapeHtmlAttr(item.nama_perusahaan || item.status_bandar || "Akumulasi Bandar")} • Dom Top 3: <span class="text-white font-mono">${item.dominasi_top3}%</span>
-              </p>
-            </div>
-          </div>
-          <span class="px-3.5 py-1 text-xs font-mono font-extrabold rounded-lg border shrink-0 ${badgeStyle}">${badgeLabel}</span>
-        </div>
-
-        ${chartHtml}
-
-        <div class="grid grid-cols-3 gap-2.5 text-xs font-mono items-end">
-          <div>
-            <span class="text-[11px] text-slate-400 block">Entry</span>
-            <strong class="text-white text-base sm:text-lg font-extrabold block mt-0.5">${formatAngkaLokal(item.max_beli_pagi)}</strong>
-            <span class="text-[9px] text-slate-400 block">Close ${formatAngkaLokal(item.harga_close)}</span>
-          </div>
-          <div>
-            <span class="text-[11px] text-slate-400 block mb-1">Target TP</span>
-            <span class="inline-block w-full text-center bg-[#0D2B20] border border-[#184E3A] text-[#00E58B] font-extrabold py-1.5 px-2 rounded-lg text-sm">
-              ${formatAngkaLokal(item.target_tp)}
-            </span>
-            <span class="text-[9px] text-slate-500 block text-center mt-0.5">Avg ${item.buy_avg_bandar}</span>
-          </div>
-          <div>
-            <span class="text-[11px] text-slate-400 block mb-1">Cut Loss SL</span>
-            <span class="inline-block w-full text-center bg-[#2B1218] border border-[#4C1D28] text-rose-400 font-extrabold py-1.5 px-2 rounded-lg text-sm">
-              ${formatAngkaLokal(item.cut_loss)}
-            </span>
-            <span class="text-[9px] text-slate-500 block text-center mt-0.5">Val ${item.nilai_transaksi_miliar}M</span>
-          </div>
-        </div>
-
-        <div class="bg-canvas border border-stroke rounded-xl px-3.5 py-2.5">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="text-[11px] font-semibold text-slate-200">Open 09:00 WIB:</span>
-              <strong class="text-xs font-mono ${openPx > 0 ? 'text-white' : 'text-slate-400'}">${openPx > 0 ? formatIdr(openPx) : '-'}</strong>
-            </div>
-            <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full border font-bold shrink-0 ${gapBadgeClass}">
-              ${gapBadgeText}
-            </span>
-          </div>
-          <p class="text-[11px] font-mono ${openPx > 0 ? (item.status_gap === 'LAYAK BELI' && !isHitSl ? 'text-[#00D67E]' : 'text-rose-400') : 'text-slate-400'} mt-1">
-            ${gapDescText}
-          </p>
-        </div>
-
-        <div class="${isOpenDetail ? 'space-y-3 pt-1' : 'hidden'}">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-canvas p-3.5 rounded-xl border border-stroke">
-            <div>
-              <span class="text-[10px] font-bold uppercase tracking-wider text-[#00D67E] block mb-1.5">Top 5 Net Buyer</span>
-              ${buyersHtml}
-            </div>
-            <div>
-              <span class="text-[10px] font-bold uppercase tracking-wider text-rose-400 block mb-1.5">Top 5 Net Seller</span>
-              ${sellersHtml}
-            </div>
-          </div>
-
-          <div class="bg-canvas border border-stroke px-3.5 py-3 rounded-xl">
-            <span class="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block mb-0.5">Analisis (${tanggalCall} • ${jamUpdateWIB})</span>
-            <p class="text-xs text-slate-200 leading-relaxed">${item.alasan}</p>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-stroke text-xs">
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="toggleDetailEmiten('${item.ticker}')" class="bg-elevated hover:bg-stroke border border-stroke text-white font-semibold px-3.5 py-1.5 rounded-full transition">
-              ${isOpenDetail ? 'Tutup Detail ▲' : 'Detail & Broksum ▼'}
-            </button>
-            <button type="button" onclick="salinPlanEmiten('${item.ticker}')" class="bg-canvas hover:bg-elevated border border-stroke text-slate-300 font-semibold px-3.5 py-1.5 rounded-full transition">
-              Salin
-            </button>
-          </div>
-          <div class="flex items-center gap-2.5 font-mono text-[11px]">
-            <button type="button" onclick="bukaModalChartByKey('bpjs_main_${item.ticker}_${idx}')" class="text-[#00D67E] font-bold hover:underline">Chart TP/SL ⤢</button>
-            <span class="text-slate-600">|</span>
-            <a href="https://www.tradingview.com/chart/?symbol=IDX:${item.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">TradingView ↗</a>
-          </div>
-        </div>
-      </article>`;
-  }).join("");
-}
-
-function renderFunnel() {
-  setElText("ai-funnel-reason", appState.alasan_seleksi_ai || "Belum ada ringkasan seleksi.");
-  const tbody = document.getElementById("tabel-funnel");
-  if (!tbody) return;
-
-  const list = appState.funnel_tahap1 || [];
-  if (list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-slate-500">Belum ada data penyaringan pasar.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = list.map(s => `
-    <tr class="${s.dipilih_ai ? 'bg-[#0D2B20]/40' : ''}">
-      <td class="py-2.5 px-4 font-bold text-white">${s.ticker}</td>
-      <td class="py-2.5 px-4 text-slate-300">${s.harga_close || '-'}</td>
-      <td class="py-2.5 px-4 ${s.persen_naik >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${s.persen_naik >= 0 ? '+' : ''}${s.persen_naik}%</td>
-      <td class="py-2.5 px-4 text-slate-300">${s.nilai_transaksi_miliar}M</td>
-      <td class="py-2.5 px-4">
-        ${s.dipilih_ai
-          ? '<span class="px-2.5 py-0.5 rounded-full bg-[#0D2B20] text-[#00D67E] border border-[#1B4B39] text-[10px] font-bold">TERPILIH</span>'
-          : '<span class="text-slate-500 text-[10px]">Cadangan</span>'}
-      </td>
-    </tr>`).join("");
+  if (typeof renderKartu === "function") renderKartu(true);
 }
 
 /* ----------------- BOOTSTRAP APP ----------------- */
 
-updateClockWIB();
-setInterval(() => {
+window.addEventListener("DOMContentLoaded", () => {
   updateClockWIB();
-  if (currentUser && listenersStarted) {
-    sinkronkanLiveMarketClient(false);
-    sinkronkanBeritaLiveClient(false);
-  }
-}, 5000);
-initPWAManager();
-initFirebaseApp();
+  setInterval(() => {
+    updateClockWIB();
+    if (currentUser && listenersStarted) {
+      sinkronkanLiveMarketClient(false);
+      sinkronkanBeritaLiveClient(false);
+    }
+  }, 5000);
+  initPWAManager();
+  initFirebaseApp();
+});
