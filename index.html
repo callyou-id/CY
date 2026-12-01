@@ -8,6 +8,27 @@
 
   <!-- PWA Manifest, Favicon & Mobile Web App Meta -->
   <link rel="manifest" href="./manifest.json" />
+  <script>
+    window.__deferredInstallPrompt = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.__deferredInstallPrompt = e;
+      try {
+        if (typeof deferredPrompt !== 'undefined') deferredPrompt = e;
+      } catch (_) {}
+      var directBox = document.getElementById('modal-direct-install-box');
+      if (directBox) directBox.classList.remove('hidden');
+    });
+    window.addEventListener('appinstalled', function () {
+      window.__deferredInstallPrompt = null;
+      try {
+        if (typeof deferredPrompt !== 'undefined') deferredPrompt = null;
+      } catch (_) {}
+      document.querySelectorAll('.pwa-install-only').forEach(function (el) {
+        el.classList.add('hidden');
+      });
+    });
+  </script>
   <link rel="icon" href="./Gemini_Generated_Image_dbfrdndbfrdndbfr.jpeg" />
   <link rel="apple-touch-icon" href="./Gemini_Generated_Image_dbfrdndbfrdndbfr.jpeg" />
   <meta name="mobile-web-app-capable" content="yes" />
@@ -994,6 +1015,63 @@
   <script src="./bpjs.js?v=20261201"></script>
   <script src="./scalping.js?v=20261201"></script>
   <script src="./investment.js?v=20261201"></script>
+
+  <!-- Direct 1-Click PWA Install Override -->
+  <script>
+    window.jalankanNativePrompt = async function () {
+      var promptEvent = window.__deferredInstallPrompt;
+      if (!promptEvent) {
+        try {
+          if (typeof deferredPrompt !== 'undefined' && deferredPrompt) {
+            promptEvent = deferredPrompt;
+          }
+        } catch (_) {}
+      }
+
+      if (!promptEvent) {
+        for (var i = 0; i < 8; i++) {
+          await new Promise(function (r) { setTimeout(r, 150); });
+          if (window.__deferredInstallPrompt) {
+            promptEvent = window.__deferredInstallPrompt;
+            break;
+          }
+        }
+      }
+
+      if (promptEvent) {
+        try {
+          await promptEvent.prompt();
+          var choice = await promptEvent.userChoice;
+          if (choice && choice.outcome === 'accepted') {
+            window.__deferredInstallPrompt = null;
+            try { if (typeof deferredPrompt !== 'undefined') deferredPrompt = null; } catch (_) {}
+            document.querySelectorAll('.pwa-install-only').forEach(function (el) {
+              el.classList.add('hidden');
+            });
+          }
+          return;
+        } catch (err) {
+          console.warn('Prompt install gagal:', err);
+        }
+      }
+
+      var ua = navigator.userAgent || '';
+      if (/FBAN|FBAV|Instagram|WhatsApp|Line|TikTok/i.test(ua)) {
+        if (typeof tampilkanToast === 'function') {
+          tampilkanToast('Buka tautan ini di Google Chrome agar tombol Download langsung menginstal aplikasi.', 'warning');
+        } else {
+          alert('Buka tautan ini di Google Chrome agar tombol Download langsung menginstal aplikasi.');
+        }
+        return;
+      }
+
+      if (typeof bukaModalInstall === 'function') {
+        bukaModalInstall();
+      }
+    };
+
+    window.triggerInstallPWA = window.jalankanNativePrompt;
+  </script>
 
   <!-- PWA Service Worker Auto-Update Handler -->
   <script>
