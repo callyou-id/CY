@@ -9,6 +9,100 @@
     "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
   };
 
+  // Daftar Tokoh & Pengendali Bereputasi Bersih untuk Radar Insider / Smart Money Investment
+  const TRUSTED_INSIDERS_FIGURES = [
+    {
+      nama: "Lo Kheng Hong",
+      alias: ["lo kheng hong", "pak lo", "lkh"],
+      kategori: "INSIDER_KSEI_VALUE",
+      role: "Value Investor (>5% KSEI)",
+      emiten_utama: ["ABMM", "GJTL", "BMTR", "NISP", "CFIN", "INTP"],
+      bobot_trust: 95
+    },
+    {
+      nama: "Prajogo Pangestu (Barito Group)",
+      alias: ["prajogo pangestu", "barito pacific", "barito renewables"],
+      kategori: "PENGENDALI_KONGLOMERASI",
+      role: "Pengendali Konglomerasi",
+      emiten_utama: ["BREN", "TPIA", "CUAN", "PTRO", "BRPT"],
+      bobot_trust: 92
+    },
+    {
+      nama: "Boy Thohir",
+      alias: ["boy thohir", "garibaldi thohir", "alamtri"],
+      kategori: "PENGENDALI_KONGLOMERASI",
+      role: "Pengendali & Strategis",
+      emiten_utama: ["ADRO", "AADI", "ESSA", "MBMA", "TRIM"],
+      bobot_trust: 92
+    },
+    {
+      nama: "Anthoni Salim (Salim Group)",
+      alias: ["anthoni salim", "salim group", "grup salim"],
+      kategori: "PENGENDALI_KONGLOMERASI",
+      role: "Pengendali & Turnaround",
+      emiten_utama: ["INDF", "ICBP", "AMMN", "DNET", "BUMI", "META"],
+      bobot_trust: 93
+    },
+    {
+      nama: "Happy Hapsoro",
+      alias: ["happy hapsoro", "hapsoro sukmonohadi"],
+      kategori: "PENGENDALI_KONGLOMERASI",
+      role: "Pengendali & Aksi Korporasi",
+      emiten_utama: ["RAJA", "RATU", "BUVA", "MINA", "UANG"],
+      bobot_trust: 88
+    },
+    {
+      nama: "Hermanto Tanoko (Tancorp)",
+      alias: ["hermanto tanoko", "tancorp"],
+      kategori: "PENGENDALI_KONGLOMERASI",
+      role: "Pengendali & Ekspansi",
+      emiten_utama: ["AVIA", "CLEO", "RISE", "DEPO", "PEVE"],
+      bobot_trust: 91
+    },
+    {
+      nama: "Grup Djarum (Hartono)",
+      alias: ["grup djarum", "djarum", "budi hartono", "michael hartono"],
+      kategori: "PENGENDALI_KONGLOMERASI",
+      role: "Institusi Konservatif",
+      emiten_utama: ["BBCA", "TOWR", "BELI", "RANC", "SUPR"],
+      bobot_trust: 96
+    },
+    {
+      nama: "Aguan (Agung Sedayu)",
+      alias: ["aguan", "sugianto kusuma", "agung sedayu"],
+      kategori: "PENGENDALI_KONGLOMERASI",
+      role: "Pengendali Properti",
+      emiten_utama: ["PANI", "CBDK"],
+      bobot_trust: 90
+    },
+    {
+      nama: "Andry Hakim",
+      alias: ["andry hakim"],
+      kategori: "ANALIS_FUNDAMENTAL_PUBLIK",
+      role: "Fundamental & Growth Catalyst",
+      emiten_utama: [],
+      bobot_trust: 80
+    },
+    {
+      nama: "Rivan Kurniawan",
+      alias: ["rivan kurniawan"],
+      kategori: "ANALIS_FUNDAMENTAL_PUBLIK",
+      role: "Value & Fundamental Analyst",
+      emiten_utama: [],
+      bobot_trust: 82
+    },
+    {
+      nama: "Ellen May",
+      alias: ["ellen may"],
+      kategori: "ANALIS_FUNDAMENTAL_PUBLIK",
+      role: "Trend & Institutional Flow",
+      emiten_utama: [],
+      bobot_trust: 80
+    }
+  ];
+
+  const INSIDER_ACTION_REGEX = /borong saham|tambah kepemilikan|beli saham|akumulasi|masuk ke saham|pengendali baru|akuisisi|pemegang saham di atas 5|ksei|direksi|komisaris|injeksi aset|rights issue|hmetd/i;
+
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
   async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
@@ -84,6 +178,33 @@
     } catch (e) {
       console.warn("Gagal menulis log error ke Firebase:", e.message);
     }
+  }
+
+  // Deteksi Insider Resmi & Tokoh Bereputasi Bersih dari Teks Berita
+  function detectInsiderMention(title = "", desc = "") {
+    const raw = `${title} ${desc}`;
+    const lower = raw.toLowerCase();
+    const matchedFigures = [];
+
+    for (const fig of TRUSTED_INSIDERS_FIGURES) {
+      if (fig.alias.some(a => lower.includes(a))) {
+        matchedFigures.push(fig);
+      }
+    }
+
+    const hasOfficialInsiderAction = INSIDER_ACTION_REGEX.test(lower);
+    const tickerMatches = Array.from(new Set(
+      (raw.match(/\(([A-Z]{4})\)|\b([A-Z]{4})\b/g) || [])
+        .map(m => m.replace(/[()]/g, ""))
+        .filter(t => !["IHSG", "KSEI", "HMETD", "RUPS", "OJK", "YOY", "QOQ", "TTM", "EBITDA", "PER", "PBV", "EPS", "WIB", "USD", "IDR", "PT", "TBK"].includes(t))
+    ));
+
+    return {
+      hasMatch: matchedFigures.length > 0 || hasOfficialInsiderAction,
+      figures: matchedFigures,
+      hasOfficialInsiderAction,
+      tickers: tickerMatches
+    };
   }
 
   // Tarik data harian (1mo) + intraday real-time (1d/5m) termasuk Harga Open 09:00 WIB & pergerakan chart live
@@ -306,7 +427,6 @@
 
     console.log(`Start Engine | WIB: ${formatWaktuLogWIB()} | Mode: ${inputMode} | Manual: ${isManualRun}`);
 
-    // Mode khusus update cepat Harga Open 09:00 & Chart Live saat jam market
     if (inputMode === "intraday") {
       await refreshIntradayLivePrices();
       await fbWrite("bpjs_meta", "PATCH", {
@@ -404,7 +524,7 @@
       if (/halt|anjlok|ambruk|krisis|resesi|perang|outflow besar|guncangan|turun tajam|melemah tajam/.test(text)) {
         return "GUNCANGAN";
       }
-      if (/menguat|melesat|borong|inflow|net buy|laba naik|dividen|rekor|surplus|melompat|bangkit|positif|tumbuh|akuisisi|rights issue|hmetd|injeksi aset/.test(text)) {
+      if (/menguat|melesat|borong|inflow|net buy|laba naik|dividen|rekor|surplus|melompat|bangkit|positif|tumbuh|akuisisi|rights issue|hmetd|injeksi aset|tambah kepemilikan/.test(text)) {
         return "POSITIF";
       }
       return "NETRAL";
@@ -412,7 +532,7 @@
 
     function isCorporateCatalystNews(title, desc = "") {
       const text = `${title} ${desc}`.toLowerCase();
-      return /akuisisi|diakuisisi|pengendali|backdoor|rights issue|hmetd|private placement|injeksi aset|setoran modal|ekspansi|merger|restrukturisasi|laba bersih|eps/.test(text);
+      return /akuisisi|diakuisisi|pengendali|backdoor|rights issue|hmetd|private placement|injeksi aset|setoran modal|ekspansi|merger|restrukturisasi|laba bersih|eps|borong saham|tambah kepemilikan|ksei|pemegang saham|lo kheng hong|prajogo|boy thohir|anthoni salim|hapsoro|hermanto tanoko|djarum|aguan|andry hakim|rivan kurniawan|ellen may/.test(text);
     }
 
     async function fetchOgImage(articleUrl) {
@@ -482,25 +602,20 @@
       return Math.max(1, Math.round(h / f) * f);
     }
 
-    // Perhitungan Entry, TP, & SL BPJS Realistis (Wajib R:R >= 1 : 1.60 dihitung dari Max Entry)
     function hitungPlanBpjsRealistis(hargaClose, buyAvgBandar = 0) {
       const close = Math.max(50, Math.round(hargaClose));
       const tick = getFraksiBEI(close);
 
-      // 1. Max Entry Pagi: maksimal +1.2% dari close (minimal +1 tick, maksimal +3 tick agar tidak FOMO di pucuk)
       const rawMaxEntry = bulatkanFraksiBEI(close * 1.012);
       const maxEntry = Math.min(close + tick * 3, Math.max(close + tick, rawMaxEntry));
 
-      // 2. Cut Loss (SL): sekitar -2.0% dari close (minimal -3 tick di bawah close)
       let cutLoss = bulatkanFraksiBEI(close * 0.98);
       if (cutLoss >= close - tick * 2) {
         cutLoss = Math.max(50, close - tick * 3);
       }
 
-      // 3. Risk dihitung dari MAX ENTRY (skenario terburuk jika beli di batas atas toleransi pagi)
       const riskRupiah = Math.max(tick * 2, maxEntry - cutLoss);
 
-      // 4. Target TP: wajib minimal 1.6x Risk dari Max Entry DAN minimal +3.8% dari Max Entry (aman dari fee sekuritas)
       const minTpByRR = maxEntry + Math.ceil((riskRupiah * 1.6) / tick) * tick;
       const minTpByPct = bulatkanFraksiBEI(maxEntry * 1.038);
       const minTpByTick = maxEntry + tick * 5;
@@ -522,11 +637,8 @@
     let groqCallsToday = metaOld.quota_date === todayStr ? (metaOld.groq_calls_today || 0) : 0;
     let iaUsedToday = metaOld.quota_date === todayStr ? (metaOld.ia_used_today || 0) : 0;
 
-    // Cek apakah EOD hari ini sudah selesai di-scan (untuk mencegah double-run oleh jadwal cadangan)
     const sudahScanEodIni = metaOld.last_ia_eod === targetEod && iaUsedToday > 0;
 
-    // Jendela pagi diperlebar (07:00 - 10:59 WIB) agar kebal antrean GitHub Actions,
-    // sekaligus otomatis dilewati jika jadwal utama 07:45 WIB sudah sukses (kecuali manual dispatch)
     const isMorningWindow = isWeekday && wibHour >= 7 && wibHour <= 10;
     const isFullRun =
       (isManualRun && (inputMode === "full" || inputMode === "investment")) ||
@@ -601,16 +713,17 @@
     }
     console.log(`Makro quotes berhasil dimuat: ${macroQuotes.length}/${macroSymbols.length}`);
 
-    // 2. BING NEWS RSS (BERGAMBAR) + RSS MEDIA LOKAL + GOOGLE NEWS RSS
+    // 2. BING NEWS RSS + RSS MEDIA LOKAL + GOOGLE NEWS RSS (TERMASUK RADAR INSIDER & TOKOH)
     const rssUrls = [
       { url: "https://www.bing.com/news/search?q=IHSG+saham+BEI&setlang=id&cc=ID&format=rss", sumber: "Berita Pasar" },
       { url: "https://www.bing.com/news/search?q=ekonomi+Indonesia+Bank+Indonesia+rupiah&setlang=id&cc=ID&format=rss", sumber: "Ekonomi RI" },
       { url: "https://www.bing.com/news/search?q=akuisisi+rights+issue+saham+BEI&setlang=id&cc=ID&format=rss", sumber: "Aksi Korporasi" },
+      { url: "https://www.bing.com/news/search?q=(Lo+Kheng+Hong+OR+Prajogo+Pangestu+OR+Boy+Thohir+OR+Salim+Group+OR+Hapsoro+OR+Hermanto+Tanoko+OR+Andry+Hakim)+saham&setlang=id&cc=ID&format=rss", sumber: "Radar Insider & Tokoh" },
       { url: "https://www.cnbcindonesia.com/market/rss", sumber: "CNBC Indonesia" },
       { url: "https://investasi.kontan.co.id/rss", sumber: "Kontan Investasi" },
       { url: "https://www.antaranews.com/rss/ekonomi.xml", sumber: "ANTARA Ekonomi" },
       { url: "https://news.google.com/rss/search?q=IHSG+OR+saham+OR+BEI+when:2d&hl=id&gl=ID&ceid=ID:id", sumber: "Google News Saham" },
-      { url: "https://news.google.com/rss/search?q=(akuisisi+OR+rights+issue+OR+backdoor+OR+laba+bersih)+saham+BEI+when:7d&hl=id&gl=ID&ceid=ID:id", sumber: "Google News Korporasi" }
+      { url: "https://news.google.com/rss/search?q=(akuisisi+OR+rights+issue+OR+backdoor+OR+laba+bersih+OR+kepemilikan+saham+KSEI)+BEI+when:7d&hl=id&gl=ID&ceid=ID:id", sumber: "Google News Korporasi" }
     ];
 
     let rawNews = [];
@@ -650,6 +763,7 @@
             const link = cleanRedirectLink(rawLink);
             if (title && link && link.startsWith("http")) {
               validCount++;
+              const insiderInfo = detectInsiderMention(title, descText);
               rawNews.push({
                 title,
                 link,
@@ -658,7 +772,8 @@
                 sumber: sourceTag || feed.sumber,
                 image: rssImage,
                 desc: descText,
-                isCorporateCatalyst: isCorporateCatalystNews(title, descText)
+                isCorporateCatalyst: isCorporateCatalystNews(title, descText) || insiderInfo.hasMatch,
+                insiderInfo
               });
             }
           }
@@ -691,7 +806,7 @@
       return true;
     });
 
-    const corporateNewsPool = dedupedNews.filter(n => n.isCorporateCatalyst).slice(0, 10);
+    const corporateNewsPool = dedupedNews.filter(n => n.isCorporateCatalyst).slice(0, 12);
     const curatedNewsBase = dedupedNews.slice(0, 12);
 
     const enrichedNews = await Promise.all(
@@ -706,11 +821,11 @@
     enrichedNews.sort((a, b) => {
       const imgDiff = (b.image ? 1 : 0) - (a.image ? 1 : 0);
       if (imgDiff !== 0) return imgDiff;
-      return (Date.parse(b.pubDate) || 0) - (Date.parse(a.pubDate) || 0);
+      return (Date.parse(b.pubDate) || 0) - (a.pubDate) || 0;
     });
     const finalRawNews = enrichedNews.map((item, idx) => ({ ...item, id: idx }));
 
-    console.log(`Total berita RSS terkumpul: ${finalRawNews.length} artikel | Katalis korporasi: ${corporateNewsPool.length} | Dengan foto: ${finalRawNews.filter(x => x.image).length} artikel.`);
+    console.log(`Total berita RSS terkumpul: ${finalRawNews.length} artikel | Katalis korporasi & insider: ${corporateNewsPool.length}`);
 
     async function getGroqModels() {
       try {
@@ -957,7 +1072,7 @@ Balas HANYA JSON murni:
 
     await evaluateHistoryTpSl();
 
-    // 4. MODUL INVESTMENT (TARGET +50% – MULTIBAGGER)
+    // 4. MODUL INVESTMENT (TARGET +50% – MULTIBAGGER + INSIDER & TOKOH BEREPUTASI BERSIH)
     async function runInvestmentMultibaggerScan() {
       try {
         if (!modelList) modelList = await getGroqModels();
@@ -1017,8 +1132,52 @@ Balas HANYA JSON murni:
           return;
         }
 
+        // Petakan keterkaitan setiap kandidat dengan Insider/Tokoh Terpercaya & Berita
+        function matchTrustedInsiderForTicker(tk) {
+          const upperTk = String(tk || "").toUpperCase();
+          const staticFigures = TRUSTED_INSIDERS_FIGURES.filter(f => f.emiten_utama.includes(upperTk));
+          const relatedNews = corporateNewsPool.filter(n => {
+            const info = n.insiderInfo || detectInsiderMention(n.title, n.desc);
+            const hasTickerInText = info.tickers.includes(upperTk) || new RegExp(`\\b${upperTk}\\b`).test(`${n.title} ${n.desc}`);
+            const hasFigureForTicker = staticFigures.some(sf => info.figures.some(inf => inf.nama === sf.nama));
+            return hasTickerInText || hasFigureForTicker;
+          });
+
+          const newsFigures = [];
+          for (const rn of relatedNews) {
+            const info = rn.insiderInfo || detectInsiderMention(rn.title, rn.desc);
+            for (const f of info.figures) {
+              if (!newsFigures.some(x => x.nama === f.nama)) newsFigures.push(f);
+            }
+          }
+
+          const allFigures = [...staticFigures];
+          for (const nf of newsFigures) {
+            if (!allFigures.some(x => x.nama === nf.nama)) allFigures.push(nf);
+          }
+
+          if (allFigures.length === 0 && relatedNews.length === 0) {
+            return null;
+          }
+
+          const primary = allFigures[0] || null;
+          const hasOfficialFiling = relatedNews.some(rn => {
+            const info = rn.insiderInfo || detectInsiderMention(rn.title, rn.desc);
+            return info.hasOfficialInsiderAction;
+          });
+
+          return {
+            nama: primary ? primary.nama : "Keterbukaan KSEI / Pengendali",
+            kategori: primary ? primary.kategori : "INSIDER_KSEI_VALUE",
+            role: primary ? primary.role : "Aksi Korporasi & Pengendali",
+            terkonfirmasi_berita: relatedNews.length > 0,
+            keterbukaan_resmi: hasOfficialFiling,
+            bukti_berita: relatedNews[0]?.title || ""
+          };
+        }
+
         const enrichedCandidates = [];
-        for (const cand of tvCandidates.slice(0, 12)) {
+        for (const cand of tvCandidates.slice(0, 15)) {
           let ret1m = null;
           let ret3m = null;
           let low3m = null;
@@ -1040,12 +1199,19 @@ Balas HANYA JSON murni:
             }
           } catch (_) {}
 
+          const insiderMatch = matchTrustedInsiderForTicker(cand.ticker);
+
+          // Guardrail Anti-Pucuk: jika sudah naik > 35% dalam 1 bulan, tandai risiko tinggi
+          const isOverextended = typeof ret1m === "number" && ret1m > 35;
+
           enrichedCandidates.push({
             ...cand,
             ret_1m_pct: ret1m,
             ret_3m_pct: ret3m,
             support_3m: low3m,
-            resistance_3m: high3m
+            resistance_3m: high3m,
+            insider_terdeteksi: insiderMatch,
+            warning_pucuk: isOverextended
           });
         }
 
@@ -1061,24 +1227,32 @@ Balas HANYA JSON murni:
         const aiInv = await callGroqJSON(
           modelList,
           `Kamu adalah Kepala Analis Ekuitas & Special Situation / Multibagger STAR GROUP untuk saham BEI (horizon mingguan hingga berbulan-bulan, target +50% s/d multibagger).
-Evaluasi kandidat emiten berdasarkan 3 PILAR UTAMA:
-1. Akuisisi / Backdoor Listing / Pengendali Baru bereputasi & membawa added value.
-2. Corporate Action (Rights Issue / HMETD / Private Placement) yang bertujuan INJEKSI ASET produktif (bukan sekadar tutup utang).
-3. Pertumbuhan EPS (Laba per Saham) positif/meningkat serta likuiditas wajar.
+Evaluasi kandidat emiten berdasarkan 4 PILAR UTAMA dengan prinsip VALUE TINGGI & RISIKO RENDAH:
+1. AKUISISI_BACKDOOR: Akuisisi / Backdoor Listing / Pengendali Baru bereputasi & membawa added value.
+2. RIGHTS_ISSUE_INJEKSI_ASET: Corporate Action (Rights Issue / HMETD / Private Placement) yang bertujuan INJEKSI ASET produktif.
+3. EPS_GROWTH_CATALYST: Pertumbuhan EPS (Laba per Saham) positif/meningkat dengan valuasi PER wajar & likuiditas aktif.
+4. INSIDER_SMART_MONEY: Akumulasi / kepemilikan >5% KSEI / pengendali konglomerasi bereputasi bersih (seperti Lo Kheng Hong, Prajogo Pangestu, Boy Thohir, Anthoni Salim, Happy Hapsoro, Hermanto Tanoko, Grup Djarum, Aguan) atau katalis fundamental tokoh terpercaya (Andry Hakim, Rivan Kurniawan, Ellen May).
 
-Utamakan emiten yang memiliki katalis korporasi/EPS positif dan harga wajar untuk akumulasi bertahap. Pilih maksimal 4 emiten terbaik (atau 0-2 jika katalis lemah).
+ATURAN MANAJEMEN RISIKO KETAT:
+- JANGAN rekomendasikan saham gorengan tanpa fundamental atau yang sudah naik >35% dalam 1 bulan terakhir (rawan pucuk), kecuali jika baru saja ada pengumuman injeksi aset besar dengan rasio risk-reward sangat aman.
+- Utamakan emiten yang memiliki EPS positif atau dukungan pengendali/insider bereputasi bersih sehingga risiko penurunan terbatas.
+- Pilih maksimal 4 emiten terbaik (atau 1-3 jika kondisi selektif).
+
 Balas HANYA JSON murni:
 {
-  "ringkasan_strategi": "2 kalimat ringkas kondisi peluang multibagger & katalis korporasi saat ini",
+  "ringkasan_strategi": "2 kalimat ringkas kondisi peluang multibagger, katalis korporasi, & pergerakan insider bereputasi saat ini",
   "daftar_investment": [
     {
       "ticker": "KODE",
-      "pilar_utama": "AKUISISI_BACKDOOR | RIGHTS_ISSUE_INJEKSI_ASET | EPS_GROWTH_CATALYST",
+      "pilar_utama": "INSIDER_SMART_MONEY | AKUISISI_BACKDOOR | RIGHTS_ISSUE_INJEKSI_ASET | EPS_GROWTH_CATALYST",
       "label_pilar": "label singkat pilar katalis",
       "status_kelayakan": "HIGH CONVICTION | ACCUMULATE WATCH",
-      "skor_multibagger": 82,
+      "skor_multibagger": 84,
+      "insider_tokoh": "Nama Tokoh / Pengendali / Insider KSEI jika relevan (atau kosongkan string jika tidak ada)",
+      "insider_kategori": "INSIDER_KSEI_VALUE | PENGENDALI_KONGLOMERASI | ANALIS_FUNDAMENTAL_PUBLIK | NONE",
+      "insider_catatan": "1 kalimat ringkas jejak kepemilikan / katalis tokoh & alasan risikonya terjaga",
       "eps_status": "EPS POSITIF / BERTUMBUH atau EPS PERLU KONFIRMASI LAPKEU",
-      "katalis_korporasi": "penjelasan 1-2 kalimat soal akuisisi/backdoor/rights issue/injeksi aset & EPS",
+      "katalis_korporasi": "penjelasan 1-2 kalimat soal katalis korporasi, insider/pengendali, & fundamental EPS",
       "area_akumulasi_min": 0,
       "area_akumulasi_max": 0,
       "target_tp_25": 0,
@@ -1086,7 +1260,7 @@ Balas HANYA JSON murni:
       "target_multibagger": 0,
       "batas_invalidasi_sl": 0,
       "horizon_estimasi": "1 - 3 Bulan atau 3 - 6 Bulan",
-      "risiko_utama": "risiko utama misal dilusi rights issue, batal akuisisi, atau volatilitas"
+      "risiko_utama": "risiko utama yang tetap perlu dipantau"
     }
   ]
 }`,
@@ -1116,6 +1290,17 @@ Balas HANYA JSON murni:
           const slInv = Number(x.batas_invalidasi_sl) > 0 ? bulatkanFraksiBEI(x.batas_invalidasi_sl) : bulatkanFraksiBEI(px * 0.88);
           const liveInfo = await fetchLiveStockData(tk, px);
 
+          const detectedInsider = base.insider_terdeteksi;
+          const insiderTokoh = String(x.insider_tokoh || detectedInsider?.nama || "").trim();
+          const insiderKategori = x.insider_kategori && x.insider_kategori !== "NONE"
+            ? x.insider_kategori
+            : (detectedInsider?.kategori || (insiderTokoh ? "PENGENDALI_KONGLOMERASI" : "NONE"));
+          const insiderCatatan = String(x.insider_catatan || "").trim() || (
+            detectedInsider
+              ? `${detectedInsider.nama} (${detectedInsider.role}) tercatat terkait pada emiten ini dengan dukungan likuiditas sehat.`
+              : ""
+          );
+
           const epsText = x.eps_status || (
             typeof base.eps_ttm === "number"
               ? (base.eps_ttm > 0 ? `EPS TTM Positif (Rp ${base.eps_ttm})` : `EPS TTM ${base.eps_ttm} (Pantau Pemulihan)`)
@@ -1137,11 +1322,15 @@ Balas HANYA JSON murni:
             eps_ttm: base.eps_ttm,
             per_ttm: base.per_ttm,
             eps_status: epsText,
-            pilar_utama: x.pilar_utama || "EPS_GROWTH_CATALYST",
-            label_pilar: x.label_pilar || "Katalis Korporasi & Pertumbuhan EPS",
+            pilar_utama: x.pilar_utama || (insiderTokoh ? "INSIDER_SMART_MONEY" : "EPS_GROWTH_CATALYST"),
+            label_pilar: x.label_pilar || (insiderTokoh ? `Insider & Smart Money (${insiderTokoh})` : "Katalis Korporasi & Pertumbuhan EPS"),
             status_kelayakan: x.status_kelayakan || "ACCUMULATE WATCH",
-            skor_multibagger: Math.min(99, Math.max(50, Number(x.skor_multibagger || 76))),
-            katalis_korporasi: x.katalis_korporasi || "Teridentifikasi aktivitas korporasi dan prospek pertumbuhan kinerja jangka menengah.",
+            skor_multibagger: Math.min(99, Math.max(50, Number(x.skor_multibagger || 78))),
+            insider_tokoh: insiderTokoh,
+            insider_kategori: insiderKategori,
+            insider_catatan: insiderCatatan,
+            warning_pucuk: Boolean(base.warning_pucuk),
+            katalis_korporasi: x.katalis_korporasi || "Teridentifikasi aktivitas korporasi, dukungan pengendali bereputasi, dan prospek pertumbuhan kinerja jangka menengah.",
             area_akumulasi_min: accMin,
             area_akumulasi_max: accMax,
             target_tp_25: tp25,
@@ -1162,13 +1351,13 @@ Balas HANYA JSON murni:
           shock_halt: Boolean(macroResult.shock_halt),
           macro_regime: macroResult.regime || "NORMAL",
           macro_risk_score: macroResult.risk_score || 3,
-          ringkasan_strategi: aiInv?.ringkasan_strategi || "Seleksi saham berpotensi +50% hingga multibagger berbasis katalis akuisisi/backdoor, rights issue injeksi aset, dan pertumbuhan EPS.",
-          katalis_berita_terdeteksi: corpNewsForAI.slice(0, 5),
+          ringkasan_strategi: aiInv?.ringkasan_strategi || "Seleksi saham berpotensi +50% hingga multibagger berbasis jejak insider/pengendali bereputasi bersih, katalis akuisisi/backdoor, rights issue injeksi aset, dan pertumbuhan EPS.",
+          katalis_berita_terdeteksi: corpNewsForAI.slice(0, 6),
           daftar_investment: daftarInvestment
         };
 
         await fbWrite("investment_signals", "PUT", investmentPayload);
-        console.log(`SUKSES FIREBASE: ${daftarInvestment.length} kandidat Investment (+50% / Multibagger) tersimpan.`);
+        console.log(`SUKSES FIREBASE: ${daftarInvestment.length} kandidat Investment (+50% / Multibagger + Insider) tersimpan.`);
       } catch (e) {
         console.warn("Modul Investment mengalami kendala:", e.message);
         await logSystemError("WARNING", "INVESTMENT", "Gagal memperbarui data investment_signals", e.message);
@@ -1228,7 +1417,7 @@ Balas HANYA JSON murni:
       return;
     }
 
-    // Jalankan modul Investment (+50% – Multibagger)
+    // Jalankan modul Investment (+50% – Multibagger + Insider)
     await runInvestmentMultibaggerScan();
 
     if (inputMode === "investment") {
@@ -1332,6 +1521,7 @@ Balas HANYA JSON murni:
       const info = k1.find(x => x.ticker === tk);
       if (!info) continue;
 
+      if (i > 0) await sleep(2200);
       iaUsedToday++;
       let brErrorDetail = "";
       let br = await fetchWithTimeout(`https://api.indexalpha.id/stocks/broker-summary?ticker=${tk}&from=${tgl}&to=${tgl}&investor=all&market=RG`, {
@@ -1346,6 +1536,7 @@ Balas HANYA JSON murni:
 
       if ((!br || !br.success || !br.data?.length) && i === 0) {
         const prevTgl = getTglBursa(1);
+        await sleep(2200);
         iaUsedToday++;
         br = await fetchWithTimeout(`https://api.indexalpha.id/stocks/broker-summary?ticker=${tk}&from=${prevTgl}&to=${prevTgl}&investor=all&market=RG`, {
           headers: { "accept": "application/json", "Authorization": "Bearer " + IA }
@@ -1373,7 +1564,6 @@ Balas HANYA JSON murni:
         const dom3 = totBuy > 0 ? Number(((buyers.slice(0, 3).reduce((a, b) => a + b.net_value, 0) / totBuy) * 100).toFixed(1)) : 0;
         const avg1 = buyers[0]?.buy_avg || info.harga_close;
 
-        // Kunci status & sinyal secara konsisten berdasarkan angka dom3 agar tidak kontradiktif
         const deterministicStatus = dom3 >= 42 ? "BIG ACCUMULATION" : dom3 >= 25 ? "NORMAL ACCUMULATION" : "NEUTRAL";
         const deterministicSinyal = dom3 >= 35 ? "VALID BPJS" : dom3 >= 25 ? "WATCHLIST" : "AVOID";
 
@@ -1391,7 +1581,6 @@ ATURAN KETAT:
         const defaultAlasan = `Dominasi 3 pembeli teratas tercatat sebesar ${dom3}% dengan kenaikan harga +${info.persen_naik}% dan lonjakan volume ${info.lonjakan_volume}x (rata-rata akumulasi utama di Rp ${avg1}).`;
         let finalAlasan = String(v?.alasan || "").trim() || defaultAlasan;
 
-        // Validasi anti-halusinasi persentase pada teks AI
         const pctMatches = finalAlasan.match(/\d+(?:[.,]\d+)?\s*%/g) || [];
         const allowedPcts = [
           String(dom3),
