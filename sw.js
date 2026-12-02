@@ -14,7 +14,7 @@ const PRECACHE_ASSETS = [
   "./scalping.js?v=20261201",
   "./investment.js?v=20261201",
   "./manifest.json",
-  "./Gemini_Generated_Image_dbfrdndbfrdndbfr.jpeg"
+  "Gemini_Generated_Image_agras3agras3agra.jpg"
 ];
 
 // 1. Install & langsung aktifkan versi baru tanpa menunggu tab ditutup
