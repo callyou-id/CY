@@ -1,7 +1,7 @@
-/* =========================================================
+code = r'''/* =========================================================
    call you — STAR GROUP | Modul Investment +50% (investment.js)
-   Seleksi Multibagger & Katalis Korporasi (Akuisisi, Rights Issue,
-   Pertumbuhan EPS), Kartu Kandidat, & Salin Plan Investment
+   Seleksi Multibagger & Katalis Korporasi (Insider & Smart Money,
+   Akuisisi, Rights Issue, Pertumbuhan EPS), Kartu Kandidat, & Salin Plan
    ========================================================= */
 
 function renderInvestment(silentUpdate = false) {
@@ -34,10 +34,18 @@ function renderInvestment(silentUpdate = false) {
   }
 
   if (stratEl) {
-    stratEl.textContent = investmentState.ringkasan_strategi || "Seleksi saham berpotensi +50% hingga multibagger berbasis katalis akuisisi/backdoor, rights issue injeksi aset, dan pertumbuhan EPS.";
+    stratEl.textContent = investmentState.ringkasan_strategi || "Seleksi saham berpotensi +50% hingga multibagger berbasis jejak insider/pengendali bereputasi bersih, katalis akuisisi/backdoor, rights issue injeksi aset, dan pertumbuhan EPS.";
   }
 
-  const pilarFilter = document.getElementById("filter-inv-pilar")?.value || "ALL";
+  const pilarFilterEl = document.getElementById("filter-inv-pilar");
+  if (pilarFilterEl && !pilarFilterEl.querySelector('option[value="INSIDER_SMART_MONEY"]')) {
+    const optInsider = document.createElement("option");
+    optInsider.value = "INSIDER_SMART_MONEY";
+    optInsider.textContent = "Pilar: Insider & Smart Money";
+    pilarFilterEl.insertBefore(optInsider, pilarFilterEl.children[1] || null);
+  }
+
+  const pilarFilter = pilarFilterEl?.value || "ALL";
   const statusFilter = document.getElementById("filter-inv-status")?.value || "ALL";
 
   const mergedList = listRaw.map(rawItem => getMergedLiveSignal(rawItem, "INVESTMENT"));
@@ -97,6 +105,38 @@ function renderInvestment(silentUpdate = false) {
         ? `<span class="${item.ret_3m_pct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'} font-bold">${item.ret_3m_pct >= 0 ? '+' : ''}${item.ret_3m_pct}%</span>`
         : `<span class="text-slate-400">-</span>`;
 
+      const insiderTokoh = String(item.insider_tokoh || "").trim();
+      const insiderKategori = String(item.insider_kategori || "").toUpperCase();
+      const insiderRoleLabel = insiderKategori === "INSIDER_KSEI_VALUE"
+        ? "INSIDER KSEI (>5%)"
+        : insiderKategori === "PENGENDALI_KONGLOMERASI"
+        ? "PENGENDALI GRUP"
+        : insiderKategori === "ANALIS_FUNDAMENTAL_PUBLIK"
+        ? "KATALIS TOKOH"
+        : "SMART MONEY";
+
+      const insiderBadgeHtml = insiderTokoh
+        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300">
+            ★ ${escapeHtmlAttr(insiderTokoh)}
+           </span>`
+        : "";
+
+      const pucukWarningHtml = item.warning_pucuk
+        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-[10px] font-mono font-bold text-rose-300">
+            ⚠ NAIK >35% (1B)
+           </span>`
+        : "";
+
+      const insiderBoxHtml = insiderTokoh
+        ? `<div class="pt-1.5 border-t border-stroke">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10px] font-mono uppercase tracking-wider text-amber-300 font-bold">Jejak Insider / Tokoh</span>
+              <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25">${insiderRoleLabel}</span>
+            </div>
+            <p class="text-[11px] text-slate-200 leading-relaxed mt-0.5">${escapeHtmlAttr(item.insider_catatan || `${insiderTokoh} tercatat terkait pada emiten ini dengan dukungan fundamental & likuiditas terjaga.`)}</p>
+          </div>`
+        : "";
+
       const series = item.riwayat_harga || null;
       const intradaySeries = item.intraday_series || item.series_intraday || null;
       const livePx = Number(item.harga_live || item.harga_close || 0);
@@ -148,6 +188,8 @@ function renderInvestment(silentUpdate = false) {
                     <span class="text-xs font-mono font-bold ${livePct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(livePct)}</span>
                     <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-200">${formatIdr(livePx)}</span>
                     <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono font-bold text-[#00D67E]">SKOR ${item.skor_multibagger || 75}/100</span>
+                    ${insiderBadgeHtml}
+                    ${pucukWarningHtml}
                   </div>
                   <p class="text-[11px] text-slate-400 truncate mt-0.5">${escapeHtmlAttr(item.label_pilar || "Katalis Korporasi")} • ${escapeHtmlAttr(item.horizon_estimasi || "2 - 6 Bulan")}</p>
                 </div>
@@ -160,7 +202,7 @@ function renderInvestment(silentUpdate = false) {
             <div class="grid grid-cols-3 gap-2 text-xs font-mono">
               <div class="bg-canvas border border-stroke rounded-xl p-2.5">
                 <span class="text-[10px] text-slate-400 block">Akumulasi</span>
-                <strong class="text-white text-xs block mt-0.5">${formatIdr(item.area_akumulasi_max || item.harga_close)}</strong>
+                <strong class="text-white text-xs block mt-0.5">${formatIdr(item.area_akumulasi_min || item.harga_close)}–${formatIdr(item.area_akumulasi_max || item.harga_close)}</strong>
                 <span class="text-[9px] text-[#00D67E] block">Live ${formatIdr(livePx)}</span>
               </div>
               <div class="bg-[#0D2B20] border border-[#184E3A] rounded-xl p-2.5">
@@ -177,10 +219,14 @@ function renderInvestment(silentUpdate = false) {
 
             <div class="bg-canvas border border-stroke px-3.5 py-3 rounded-xl space-y-1.5">
               <div>
-                <span class="text-[10px] font-mono uppercase tracking-wider text-[#00D67E] font-bold block">Katalis Korporasi</span>
-                <p class="text-xs text-slate-200 leading-relaxed">${item.katalis_korporasi || "-"}</p>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[10px] font-mono uppercase tracking-wider text-[#00D67E] font-bold">Katalis Korporasi & EPS</span>
+                  <span class="text-[9px] font-mono text-slate-400">${escapeHtmlAttr(item.eps_status || "")}</span>
+                </div>
+                <p class="text-xs text-slate-200 leading-relaxed mt-0.5">${item.katalis_korporasi || "-"}</p>
               </div>
-              <div class="pt-1 border-t border-stroke">
+              ${insiderBoxHtml}
+              <div class="pt-1.5 border-t border-stroke">
                 <span class="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block">Risiko Utama</span>
                 <p class="text-[11px] text-slate-300 leading-relaxed">${item.risiko_utama || "-"}</p>
               </div>
@@ -206,8 +252,8 @@ function renderInvestment(silentUpdate = false) {
     katalisBox.innerHTML = `
       <div class="flex items-center justify-between gap-2 border-b border-stroke pb-2.5">
         <div>
-          <h3 class="text-xs sm:text-sm font-bold text-white">Berita Katalis Korporasi</h3>
-          <p class="text-[11px] text-slate-400">Akuisisi, rights issue / injeksi aset, & pertumbuhan laba</p>
+          <h3 class="text-xs sm:text-sm font-bold text-white">Berita Katalis Korporasi & Insider</h3>
+          <p class="text-[11px] text-slate-400">Akuisisi, pengendali konglomerasi, keterbukaan KSEI, rights issue, & pertumbuhan EPS</p>
         </div>
         <span class="text-[10px] font-mono text-slate-400">${newsCorp.length} berita</span>
       </div>
@@ -234,11 +280,15 @@ function salinPlanInvestment(ticker) {
   const raw = (investmentState.daftar_investment || []).find(x => x.ticker === ticker);
   if (!raw) return;
   const item = getMergedLiveSignal(raw, "INVESTMENT");
+  const insiderLine = item.insider_tokoh
+    ? `Jejak Insider / Tokoh: ${item.insider_tokoh} (${item.insider_catatan || '-'})`
+    : null;
   const teks = [
     `INVESTMENT (+50% / MULTIBAGGER) — call you (STAR GROUP)`,
     `Tanggal Call: ${item.tanggal_call || investmentState.tanggal_bursa || '-'} (${item.jam_call || '-'})`,
     `Emiten: ${item.ticker} [${item.status_kelayakan || 'ACCUMULATE WATCH'} • Skor ${item.skor_multibagger || 75}/100]`,
     `Pilar Katalis: ${item.label_pilar || item.pilar_utama || '-'}`,
+    ...(insiderLine ? [insiderLine] : []),
     `Harga Live / Acuan: ${formatIdr(item.harga_live || item.harga_close)} (${formatPersenDinamis(item.persen_live)}) | EPS: ${item.eps_status || '-'}`,
     `Area Akumulasi Bertahap: ${formatIdr(item.area_akumulasi_min)} – ${formatIdr(item.area_akumulasi_max)}`,
     `Target Bertahap: +25% (${formatIdr(item.target_tp_25)}) | +50% (${formatIdr(item.target_tp_50)}) | Multibagger (${formatIdr(item.target_multibagger)})`,
@@ -249,3 +299,7 @@ function salinPlanInvestment(ticker) {
   navigator.clipboard.writeText(teks);
   showToast(`Plan Investment ${ticker} disalin.`, "ok");
 }
+'''
+with open("investment.js", "w", encoding="utf-8") as f:
+    f.write(code)
+print("Saved investment.js successfully")
