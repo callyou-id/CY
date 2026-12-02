@@ -24,6 +24,7 @@ html {
   color: var(--text-primary);
   scroll-behavior: smooth;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  touch-action: manipulation;
 }
 
 body {
@@ -127,19 +128,65 @@ details > summary::-webkit-details-marker {
 
 .watchlist-row-main {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) 74px minmax(88px, 0.95fr);
+  grid-template-columns: minmax(0, 1.35fr) 82px minmax(92px, 0.95fr);
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.6rem;
   padding: 0.85rem 1rem;
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
 }
 
 @media (min-width: 640px) {
   .watchlist-row-main {
-    grid-template-columns: minmax(0, 1.55fr) 104px minmax(105px, 0.9fr);
+    grid-template-columns: minmax(0, 1.55fr) 110px minmax(105px, 0.9fr);
     gap: 1rem;
     padding: 0.95rem 1.25rem;
   }
+}
+
+/* Interactive Touch Pills for Chart & Detail Controls */
+.watchlist-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 32px;
+  padding: 0.35rem 0.7rem;
+  border-radius: 9999px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.watchlist-action-btn:active {
+  transform: scale(0.95);
+}
+
+.watchlist-action-chart {
+  background-color: rgba(0, 214, 126, 0.12);
+  color: #00e889;
+  border: 1px solid rgba(0, 214, 126, 0.32);
+}
+
+.watchlist-action-chart:hover {
+  background-color: rgba(0, 214, 126, 0.22);
+}
+
+.watchlist-action-detail {
+  background-color: var(--bg-elevated);
+  color: #e2e8f0;
+  border: 1px solid var(--border-stroke);
+}
+
+.watchlist-action-detail:hover {
+  background-color: #1f302a;
+  color: #ffffff;
 }
 
 /* Circular Emiten Logo & Fallback Avatar */
@@ -218,24 +265,31 @@ details > summary::-webkit-details-marker {
 
 /* Mini Sparkline Clickable Area */
 .sparkline-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 76px;
+  min-height: 36px;
   cursor: pointer;
+  touch-action: manipulation;
   border-radius: 0.5rem;
-  padding: 0.2rem;
+  padding: 0.25rem;
   transition: background-color 0.18s ease, transform 0.15s ease;
 }
 
 .sparkline-trigger:hover {
-  background-color: rgba(0, 214, 126, 0.08);
+  background-color: rgba(0, 214, 126, 0.12);
 }
 
 .sparkline-trigger:active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 /* Navigation & Filter Pill Transitions */
 .nav-tab,
 .price-preset-btn,
 .bnav-item {
+  touch-action: manipulation;
   transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
 }
 
