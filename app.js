@@ -1,4 +1,4 @@
-/* =========================================================
+app_js = r'''/* =========================================================
    call you — STAR GROUP | Core Application & Shared Engine (app.js)
    Auth, Firebase RTDB Listeners, IDX Helpers, Order Book BPJS Parser,
    Chart Modal, History, News/Macro, Admin Studio & Global Bootstrap
@@ -29,6 +29,12 @@ let isClientSyncRunning = false;
 let initialClientSyncDone = false;
 let lastNewsSyncClientMs = 0;
 let isNewsSyncRunning = false;
+let lastTouchInteractionMs = 0;
+
+function isUserTouchingRecently(windowMs = 450) {
+  return Date.now() - lastTouchInteractionMs < windowMs;
+}
+window.isUserTouchingRecently = isUserTouchingRecently;
 
 const renderedOnceFlags = {
   bpjs: false,
@@ -591,17 +597,50 @@ function extractSeriesArray(rawSeries) {
     .filter(n => !isNaN(n) && n > 0);
 }
 
+function inferStrategyFromKey(uidKey = "", payload = {}) {
+  if (payload?.strategyType) return String(payload.strategyType).toUpperCase();
+  const keyLower = String(uidKey || "").toLowerCase();
+  const badgeUpper = String(payload?.badge || payload?.sinyal || "").toUpperCase();
+  if (keyLower.startsWith("inv") || badgeUpper.includes("INVEST") || badgeUpper.includes("+50%") || payload?.target_tp_50) {
+    return "INVESTMENT";
+  }
+  if (keyLower.startsWith("scalp") || badgeUpper.includes("SCALP") || payload?.target_tp1) {
+    return "SCALPING";
+  }
+  return "BPJS";
+}
+
+function extractTickerFromKey(uidKey = "") {
+  const parts = String(uidKey || "").toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  for (const p of parts) {
+    if (p.length === 4 && /^[A-Z]{4}$/.test(p) && !["BPJS", "INV", "LIVE", "CARD", "MINI", "FULL"].includes(p)) {
+      return p;
+    }
+  }
+  return "";
+}
+
 function buatChartSinyalSVG(uidKey, opts = {}) {
-  const ticker = String(opts.ticker || "IDX");
+  const ticker = String(opts.ticker || extractTickerFromKey(uidKey) || "IDX").toUpperCase();
   const pct = Number(opts.pct || 0);
   const tone = opts.tone || (pct < -0.5 ? "rose" : "mint");
-  const heightClass = opts.compact ? "h-16" : "h-24";
+  const isCompact = Boolean(opts.compact);
+  const heightClass = isCompact ? "h-12 sm:h-14" : "h-24";
   const marketOpen = isMarketOpenWIB();
   const intraVals = extractSeriesArray(opts.intradaySeries);
   const externalSeries = intraVals.length >= 2 ? intraVals : extractSeriesArray(opts.series);
 
+  const stratType = inferStrategyFromKey(uidKey, opts.signalPayload || opts);
+
   if (opts.signalPayload) {
-    chartSignalRegistry[uidKey] = opts.signalPayload;
+    const normalizedPayload = {
+      ...opts.signalPayload,
+      ticker,
+      strategyType: stratType
+    };
+    chartSignalRegistry[uidKey] = normalizedPayload;
+    chartSignalRegistry[`ticker_${ticker}`] = normalizedPayload;
+    chartSignalRegistry[`${stratType}_${ticker}`] = normalizedPayload;
   }
 
   const strokeColor = tone === "rose" ? "#FB7185" : tone === "amber" ? "#FBBF24" : "#00D67E";
@@ -670,12 +709,16 @@ function buatChartSinyalSVG(uidKey, opts = {}) {
   const midY = (H * 0.56).toFixed(1);
   const liveTag = marketOpen ? ` • LIVE` : "";
 
-  return `
-    <div onclick="bukaModalChartByKey('${escapeHtmlAttr(uidKey)}')" title="Ketuk untuk melihat garis Entry, TP & SL" class="sparkline-trigger relative w-full ${heightClass} rounded-xl bg-canvas/70 border border-stroke/70 overflow-hidden px-1 pt-1 group">
-      <span class="absolute top-1.5 right-2 z-10 px-2 py-0.5 rounded-full bg-surface/90 border border-stroke text-[9px] font-mono ${marketOpen ? 'text-[#00D67E] border-[#00D67E]/40' : 'text-slate-300'} group-hover:text-[#00D67E] group-hover:border-[#00D67E]/40 transition">
+  const overlayBadge = isCompact
+    ? `<span class="absolute top-1 right-1 z-10 px-1.5 py-0.5 rounded-md bg-surface/90 border border-stroke/80 text-[8px] font-mono font-bold text-[#00D67E] leading-none pointer-events-none">⤢</span>`
+    : `<span class="absolute top-1.5 right-2 z-10 px-2 py-0.5 rounded-full bg-surface/90 border border-stroke text-[9px] font-mono ${marketOpen ? 'text-[#00D67E] border-[#00D67E]/40' : 'text-slate-300'} group-hover:text-[#00D67E] group-hover:border-[#00D67E]/40 transition pointer-events-none">
         Garis TP/SL${liveTag} ⤢
-      </span>
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="w-full h-full overflow-visible">
+      </span>`;
+
+  return `
+    <div role="button" tabindex="0" onclick="event.stopPropagation(); bukaModalChartByKey('${escapeHtmlAttr(uidKey)}', '${escapeHtmlAttr(ticker)}')" title="Ketuk untuk melihat garis Entry, TP & SL" class="sparkline-trigger relative w-full ${heightClass} rounded-xl bg-canvas/70 border border-stroke/70 overflow-hidden px-1 pt-1 group">
+      ${overlayBadge}
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="w-full h-full overflow-visible pointer-events-none">
         <defs>
           <linearGradient id="${gradId}" x1="0%" y1="0%" x2="0%" y2="100%">
             <stop offset="0%" stop-color="${stopTop}" />
@@ -691,10 +734,98 @@ function buatChartSinyalSVG(uidKey, opts = {}) {
     </div>`;
 }
 
-function bukaModalChartByKey(uidKey) {
-  const payload = chartSignalRegistry[uidKey];
+function bangunPayloadChartDariState(ticker, stratHint = "") {
+  const tk = String(ticker || "").toUpperCase();
+  if (!tk) return null;
+
+  const hint = String(stratHint || "").toUpperCase();
+  const invItem = (investmentState.daftar_investment || []).find(x => String(x.ticker || "").toUpperCase() === tk);
+  const scalpItem = (scalpState.daftar_scalping || []).find(x => String(x.ticker || "").toUpperCase() === tk);
+  const bpjsItem = (appState.daftar_sinyal || []).find(x => String(x.ticker || "").toUpperCase() === tk);
+
+  if ((hint === "INVESTMENT" || (!hint && !bpjsItem && !scalpItem)) && invItem) {
+    const m = getMergedLiveSignal(invItem, "INVESTMENT");
+    return {
+      ticker: tk,
+      strategyType: "INVESTMENT",
+      badge: m.status_kelayakan || "INVEST +50%",
+      sinyal: m.status_kelayakan || "INVEST +50%",
+      close: m.harga_close,
+      live: m.harga_live,
+      open: m.harga_open,
+      pct: m.persen_live,
+      entry: m.area_akumulasi_max || m.max_beli_pagi || m.harga_close,
+      tp: m.target_tp_50 || m.target_tp,
+      sl: m.batas_invalidasi_sl || m.cut_loss,
+      reason: m.katalis_korporasi || "Katalis korporasi & proyeksi multibagger.",
+      subtitle: `Horizon ${m.horizon_waktu || "3 - 6 Bulan"} • Target +50%`,
+      intradaySeries: m.intraday_series,
+      series: m.riwayat_harga
+    };
+  }
+
+  if ((hint === "SCALPING" || (!hint && !bpjsItem)) && scalpItem) {
+    const entry = Number(scalpItem.area_beli_max || scalpItem.harga_sekarang || 0);
+    return {
+      ticker: tk,
+      strategyType: "SCALPING",
+      badge: scalpItem.status_scalp || "SCALP READY",
+      sinyal: scalpItem.status_scalp || "SCALP READY",
+      close: scalpItem.harga_sekarang,
+      live: scalpItem.harga_sekarang,
+      open: scalpItem.harga_open,
+      pct: scalpItem.persen_harian,
+      entry,
+      tp: scalpItem.target_tp1 || scalpItem.target_tp,
+      sl: scalpItem.cut_loss,
+      reason: scalpItem.catatan || "Momentum intraday & volume breakout.",
+      subtitle: "Intraday Scalping • Level Entry, TP1 & SL",
+      intradaySeries: scalpItem.intraday_series,
+      series: scalpItem.riwayat_harga
+    };
+  }
+
+  if (bpjsItem) {
+    const m = getMergedLiveSignal(bpjsItem, "BPJS");
+    return {
+      ticker: tk,
+      strategyType: "BPJS",
+      badge: m.sinyal || "VALID BPJS",
+      sinyal: m.sinyal || "VALID BPJS",
+      close: m.harga_close,
+      live: m.harga_live,
+      open: m.harga_open,
+      pct: m.persen_live,
+      entry: m.max_beli_pagi,
+      tp: m.target_tp,
+      sl: m.cut_loss,
+      skor_broksum: m.skor_broksum,
+      skor_orderbook: m.skor_orderbook,
+      skor_final: m.skor_final,
+      orderbook_metrics: m.orderbook_metrics,
+      reason: m.alasan || "Sinyal BPJS tervalidasi Broksum & Order Book.",
+      subtitle: "Beli Pagi Jual Sore • Level Max Entry, TP & SL",
+      intradaySeries: m.intraday_series,
+      series: m.riwayat_harga
+    };
+  }
+
+  return null;
+}
+
+function bukaModalChartByKey(uidKey, fallbackTicker = "") {
+  let payload = chartSignalRegistry[uidKey];
+  if (!payload) {
+    const tk = String(fallbackTicker || extractTickerFromKey(uidKey)).toUpperCase();
+    const stratHint = inferStrategyFromKey(uidKey);
+    payload = chartSignalRegistry[`${stratHint}_${tk}`]
+      || chartSignalRegistry[`ticker_${tk}`]
+      || bangunPayloadChartDariState(tk, stratHint);
+  }
   if (payload) {
     bukaModalChart(payload);
+  } else {
+    showToast("Data chart emiten sedang disinkronkan.", "info");
   }
 }
 
@@ -803,15 +934,20 @@ function perbaruiModalChartLive() {
 }
 
 function bukaModalChart(sinyal) {
+  if (!sinyal) return;
   const ticker = String(sinyal.ticker || "IDX").replace("IDX:", "").toUpperCase();
+  const badgeUpper = String(sinyal.badge || sinyal.sinyal || "").toUpperCase();
   const modeStrat = String(
-    sinyal.strategyType || (String(sinyal.badge || "").includes("SCALP") ? "SCALPING" : "BPJS")
+    sinyal.strategyType ||
+    (badgeUpper.includes("INVEST") || badgeUpper.includes("+50%") || sinyal.target_tp_50 ? "INVESTMENT"
+      : badgeUpper.includes("SCALP") || sinyal.target_tp1 ? "SCALPING"
+      : "BPJS")
   ).toUpperCase();
 
   const cal = kalibrasiLevelTpsl(
-    sinyal.entry || sinyal.close || 100,
-    sinyal.tp,
-    sinyal.sl,
+    sinyal.entry || sinyal.area_akumulasi_max || sinyal.area_beli_max || sinyal.close || 100,
+    sinyal.tp || sinyal.target_tp_50 || sinyal.target_tp1,
+    sinyal.sl || sinyal.batas_invalidasi_sl,
     modeStrat
   );
 
@@ -900,10 +1036,65 @@ function bukaModalChart(sinyal) {
     activeTvSeries = null;
   }
 
+  const nowWibSec = Math.floor(Date.now() / 1000) + WIB_OFFSET_SEC;
+  const intraRaw = Array.isArray(merged.intraday_series) ? merged.intraday_series : [];
+  const hasObjectTimestamps = intraRaw.length >= 2 && typeof intraRaw[0] === "object" && Number(intraRaw[0]?.ts) > 0;
+
+  let points = [];
+
+  if (hasObjectTimestamps) {
+    const sliced = intraRaw.slice(-120);
+    let prevT = 0;
+    for (const bar of sliced) {
+      let t = Number(bar.ts) + WIB_OFFSET_SEC;
+      if (t <= prevT) t = prevT + 60;
+      prevT = t;
+      points.push({
+        time: t,
+        value: Math.max(1, Math.round(Number(bar.price || bar.close || closePrice)))
+      });
+    }
+    if (points.length > 0) {
+      points[points.length - 1].value = Math.max(1, Math.round(closePrice));
+    }
+  } else {
+    const externalSeries = intraRaw.length >= 2
+      ? extractSeriesArray(intraRaw)
+      : extractSeriesArray(merged.riwayat_harga || sinyal.series);
+
+    if (externalSeries.length >= 2) {
+      const sliced = externalSeries.slice(-40);
+      points = sliced.map((val, i) => ({
+        time: nowWibSec - (sliced.length - 1 - i) * 60,
+        value: Math.max(1, Math.round(val))
+      }));
+      points[points.length - 1].value = Math.max(1, Math.round(closePrice));
+    } else {
+      let seed = 0;
+      for (let i = 0; i < ticker.length; i++) seed = (seed * 31 + ticker.charCodeAt(i)) % 9973;
+      const rangeStep = Math.max(1, Math.abs(entry - sl) * 0.35);
+      let p = sl + (closePrice - sl) * 0.45;
+
+      for (let i = 24; i >= 1; i--) {
+        seed = (seed * 16807) % 2147483647;
+        const noise = (((seed - 1) / 2147483646) - 0.46) * rangeStep;
+        p = p + (closePrice - p) * 0.16 + noise;
+        points.push({
+          time: nowWibSec - i * 60,
+          value: Math.max(1, Math.round(p))
+        });
+      }
+      points.push({ time: nowWibSec, value: Math.max(1, Math.round(closePrice)) });
+    }
+  }
+
   if (window.LightweightCharts) {
+    const initWidth = Math.max(280, container.clientWidth || (window.innerWidth - 48) || 560);
+    const initHeight = Math.max(256, container.clientHeight || 270);
+
     const chart = LightweightCharts.createChart(container, {
-      width: container.clientWidth || 560,
-      height: container.clientHeight || 270,
+      width: initWidth,
+      height: initHeight,
       layout: {
         background: { color: "#080D0B" },
         textColor: "#94A3B8"
@@ -941,58 +1132,6 @@ function bukaModalChart(sinyal) {
       ? chart.addAreaSeries(areaOptions)
       : chart.addSeries(LightweightCharts.AreaSeries, areaOptions);
     activeTvSeries = areaSeries;
-
-    const nowWibSec = Math.floor(Date.now() / 1000) + WIB_OFFSET_SEC;
-    const intraRaw = Array.isArray(merged.intraday_series) ? merged.intraday_series : [];
-    const hasObjectTimestamps = intraRaw.length >= 2 && typeof intraRaw[0] === "object" && Number(intraRaw[0]?.ts) > 0;
-
-    let points = [];
-
-    if (hasObjectTimestamps) {
-      const sliced = intraRaw.slice(-120);
-      let prevT = 0;
-      for (const bar of sliced) {
-        let t = Number(bar.ts) + WIB_OFFSET_SEC;
-        if (t <= prevT) t = prevT + 60;
-        prevT = t;
-        points.push({
-          time: t,
-          value: Math.max(1, Math.round(Number(bar.price || bar.close || closePrice)))
-        });
-      }
-      if (points.length > 0) {
-        points[points.length - 1].value = Math.max(1, Math.round(closePrice));
-      }
-    } else {
-      const externalSeries = intraRaw.length >= 2
-        ? extractSeriesArray(intraRaw)
-        : extractSeriesArray(merged.riwayat_harga || sinyal.series);
-
-      if (externalSeries.length >= 2) {
-        const sliced = externalSeries.slice(-40);
-        points = sliced.map((val, i) => ({
-          time: nowWibSec - (sliced.length - 1 - i) * 60,
-          value: Math.max(1, Math.round(val))
-        }));
-        points[points.length - 1].value = Math.max(1, Math.round(closePrice));
-      } else {
-        let seed = 0;
-        for (let i = 0; i < ticker.length; i++) seed = (seed * 31 + ticker.charCodeAt(i)) % 9973;
-        const rangeStep = Math.max(1, Math.abs(entry - sl) * 0.35);
-        let p = sl + (closePrice - sl) * 0.45;
-
-        for (let i = 24; i >= 1; i--) {
-          seed = (seed * 16807) % 2147483647;
-          const noise = (((seed - 1) / 2147483646) - 0.46) * rangeStep;
-          p = p + (closePrice - p) * 0.16 + noise;
-          points.push({
-            time: nowWibSec - i * 60,
-            value: Math.max(1, Math.round(p))
-          });
-        }
-        points.push({ time: nowWibSec, value: Math.max(1, Math.round(closePrice)) });
-      }
-    }
 
     areaSeries.setData(points);
 
@@ -1055,6 +1194,37 @@ function bukaModalChart(sinyal) {
     });
 
     chart.timeScale().fitContent();
+
+    requestAnimationFrame(() => {
+      if (!activeTvChart) return;
+      const w = container.clientWidth;
+      const h = container.clientHeight || 270;
+      if (w > 0) {
+        try {
+          activeTvChart.applyOptions({ width: Math.floor(w), height: Math.floor(h) });
+          activeTvChart.timeScale().fitContent();
+        } catch (_) {}
+      }
+    });
+  } else {
+    const vals = points.map(p => p.value);
+    const minV = Math.min(...vals, sl);
+    const maxV = Math.max(...vals, tp);
+    const span = Math.max(1, maxV - minV);
+    const toY = (v) => (220 - ((v - minV) / span) * 180).toFixed(1);
+    const polyPts = vals.map((v, i) => `${((i / Math.max(1, vals.length - 1)) * 560).toFixed(1)},${toY(v)}`).join(" ");
+    container.innerHTML = `
+      <div class="w-full h-64 bg-[#080D0B] rounded-xl p-3 flex flex-col justify-between">
+        <svg viewBox="0 0 560 240" class="w-full h-full overflow-visible">
+          <line x1="0" y1="${toY(tp)}" x2="560" y2="${toY(tp)}" stroke="#00D67E" stroke-dasharray="5 4" stroke-width="1.5" />
+          <text x="8" y="${Number(toY(tp)) - 4}" fill="#00D67E" font-size="11" font-family="monospace">TP ${formatAngkaLokal(tp)}</text>
+          <line x1="0" y1="${toY(entry)}" x2="560" y2="${toY(entry)}" stroke="#38BDF8" stroke-width="1.5" />
+          <text x="8" y="${Number(toY(entry)) - 4}" fill="#38BDF8" font-size="11" font-family="monospace">ENTRY ${formatAngkaLokal(entry)}</text>
+          <line x1="0" y1="${toY(sl)}" x2="560" y2="${toY(sl)}" stroke="#FB7185" stroke-dasharray="5 4" stroke-width="1.5" />
+          <text x="8" y="${Number(toY(sl)) - 4}" fill="#FB7185" font-size="11" font-family="monospace">SL ${formatAngkaLokal(sl)}</text>
+          <polyline fill="none" stroke="#00D67E" stroke-width="2.5" points="${polyPts}" />
+        </svg>
+      </div>`;
   }
 
   if (modalLivePollTimer) {
@@ -1068,7 +1238,23 @@ function bukaModalChart(sinyal) {
     const rawScalp = (scalpState.daftar_scalping || []).find(x => String(x.ticker || "").toUpperCase() === ticker);
     const rawInv = (investmentState.daftar_investment || []).find(x => String(x.ticker || "").toUpperCase() === ticker);
 
-    if (rawBpjs) {
+    if (modeStrat === "INVESTMENT" && rawInv) {
+      const m = getMergedLiveSignal(rawInv, "INVESTMENT");
+      activeModalChartMeta.live = m.harga_live;
+      activeModalChartMeta.open = m.harga_open || activeModalChartMeta.open;
+      activeModalChartMeta.pct = m.persen_live;
+      activeModalChartMeta.highToday = m.high_today;
+      activeModalChartMeta.lowToday = m.low_today;
+      activeModalChartMeta.intradaySeries = m.intraday_series;
+    } else if (modeStrat === "SCALPING" && rawScalp && typeof getMergedLiveScalp === "function") {
+      const m = getMergedLiveScalp(rawScalp);
+      activeModalChartMeta.live = m.harga_sekarang;
+      activeModalChartMeta.open = m.harga_open || activeModalChartMeta.open;
+      activeModalChartMeta.pct = m.persen_harian;
+      activeModalChartMeta.highToday = m.high_today;
+      activeModalChartMeta.lowToday = m.low_today;
+      activeModalChartMeta.intradaySeries = m.intraday_series;
+    } else if (rawBpjs) {
       const m = getMergedLiveSignal(rawBpjs, "BPJS");
       activeModalChartMeta.sinyal = m.sinyal;
       activeModalChartMeta.live = m.harga_live;
@@ -1649,10 +1835,18 @@ function mulaiRealtimeDatabaseListeners(user) {
     const data = snap.val();
     if (data) {
       appState = data;
-      if (typeof perbaruiTampilanSinyal === "function") perbaruiTampilanSinyal();
-      renderHistory();
-      sinkronkanLiveMarketClient(true);
-      if (isAdminUser) renderAdminMonitor();
+      const runUpdate = () => {
+        if (typeof perbaruiTampilanSinyal === "function") perbaruiTampilanSinyal();
+        renderHistory();
+        sinkronkanLiveMarketClient(false);
+        perbaruiModalChartLive();
+        if (isAdminUser) renderAdminMonitor();
+      };
+      if (isUserTouchingRecently()) {
+        setTimeout(runUpdate, 450);
+      } else {
+        runUpdate();
+      }
     }
   }, (err) => {
     if (isLoggingOut || !currentUser || !firebase.auth().currentUser) return;
@@ -1665,10 +1859,18 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (data) {
       scalpState = data;
     }
-    if (typeof renderScalping === "function") renderScalping();
-    renderHistory();
-    sinkronkanLiveMarketClient(true);
-    if (isAdminUser) renderAdminMonitor();
+    const runUpdate = () => {
+      if (typeof renderScalping === "function") renderScalping();
+      renderHistory();
+      sinkronkanLiveMarketClient(false);
+      perbaruiModalChartLive();
+      if (isAdminUser) renderAdminMonitor();
+    };
+    if (isUserTouchingRecently()) {
+      setTimeout(runUpdate, 450);
+    } else {
+      runUpdate();
+    }
   }, (err) => {
     if (isLoggingOut || !currentUser || !firebase.auth().currentUser) return;
     catatClientError("SCALPING", "Gagal membaca node scalping_signals", err.message);
@@ -1680,10 +1882,18 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (data) {
       investmentState = data;
     }
-    if (typeof renderInvestment === "function") renderInvestment();
-    renderHistory();
-    sinkronkanLiveMarketClient(true);
-    if (isAdminUser) renderAdminMonitor();
+    const runUpdate = () => {
+      if (typeof renderInvestment === "function") renderInvestment();
+      renderHistory();
+      sinkronkanLiveMarketClient(false);
+      perbaruiModalChartLive();
+      if (isAdminUser) renderAdminMonitor();
+    };
+    if (isUserTouchingRecently()) {
+      setTimeout(runUpdate, 450);
+    } else {
+      runUpdate();
+    }
   }, (err) => {
     if (isLoggingOut || !currentUser || !firebase.auth().currentUser) return;
     catatClientError("INVESTMENT", "Gagal membaca node investment_signals", err.message);
@@ -1693,8 +1903,10 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (isLoggingOut || !currentUser) return;
     historyRawData = snap.val();
     renderHistory();
-    if (typeof renderKartu === "function") renderKartu(true);
-    if (typeof renderScalping === "function") renderScalping(true);
+    if (!isUserTouchingRecently()) {
+      if (typeof renderKartu === "function") renderKartu(true);
+      if (typeof renderScalping === "function") renderScalping(true);
+    }
   }, (err) => {
     if (isLoggingOut || !currentUser || !firebase.auth().currentUser) return;
     catatClientError("BPJS", "Gagal membaca node bpjs_history", err.message);
@@ -1706,9 +1918,11 @@ function mulaiRealtimeDatabaseListeners(user) {
     if (data) {
       newsState = data;
       perbaruiTampilanBeritaDanMakro();
-      if (typeof perbaruiTampilanSinyal === "function") perbaruiTampilanSinyal();
-      if (typeof renderScalping === "function") renderScalping(true);
-      if (typeof renderInvestment === "function") renderInvestment(true);
+      if (!isUserTouchingRecently()) {
+        if (typeof perbaruiTampilanSinyal === "function") perbaruiTampilanSinyal();
+        if (typeof renderScalping === "function") renderScalping(true);
+        if (typeof renderInvestment === "function") renderInvestment(true);
+      }
       if (isAdminUser) renderAdminMonitor();
     }
   }, (err) => {
@@ -2462,7 +2676,6 @@ function normalizeHistoryItems() {
     });
   };
 
-  // 1. Gabungkan Sinyal BPJS Live (kecualikan WATCHLIST PAGI, BATAL ORDERBOOK & LEWATI GAP agar winrate bersih)
   if (Array.isArray(appState.daftar_sinyal) && appState.daftar_sinyal.length > 0) {
     const jamBpjs = formatWaktuWIB(appState.updated_at);
     appState.daftar_sinyal.forEach(s => {
@@ -2485,7 +2698,6 @@ function normalizeHistoryItems() {
     });
   }
 
-  // 2. Gabungkan Radar Scalping Live
   if (Array.isArray(scalpState.daftar_scalping) && scalpState.daftar_scalping.length > 0 && typeof getMergedLiveScalp === "function") {
     const tglScalp = scalpState.tanggal && scalpState.tanggal !== "-" ? scalpState.tanggal : getWIBDateStr();
     const jamScalp = scalpState.updated_wib && scalpState.updated_wib !== "-" ? scalpState.updated_wib : formatWaktuWIB(new Date().toISOString());
@@ -2513,7 +2725,6 @@ function normalizeHistoryItems() {
     });
   }
 
-  // 3. Gabungkan Investment (+50%) Live
   if (Array.isArray(investmentState.daftar_investment) && investmentState.daftar_investment.length > 0) {
     const tglInv = investmentState.tanggal_bursa && investmentState.tanggal_bursa !== "-" ? investmentState.tanggal_bursa : getWIBDateStr();
     investmentState.daftar_investment.forEach(s => {
@@ -2539,7 +2750,6 @@ function normalizeHistoryItems() {
     });
   }
 
-  // 4. Gabungkan Riwayat Permanen dari Firebase bpjs_history
   if (historyRawData) {
     if (Array.isArray(historyRawData)) {
       historyRawData.forEach(entry => {
@@ -2714,18 +2924,30 @@ function tutupModalSettings() {
   document.getElementById("modal-settings")?.classList.add("hidden");
 }
 
-function toggleDetailEmiten(ticker) {
-  if (expandedCards.has(ticker)) {
-    expandedCards.delete(ticker);
+function toggleDetailEmiten(ticker, scope = "") {
+  const key = scope ? `${scope}_${ticker}` : ticker;
+  if (expandedCards.has(key)) {
+    expandedCards.delete(key);
   } else {
-    expandedCards.add(ticker);
+    expandedCards.add(key);
+  }
+  if (scope && expandedCards.has(ticker)) {
+    expandedCards.delete(ticker);
   }
   if (typeof renderKartu === "function") renderKartu(true);
+  if (typeof renderScalping === "function") renderScalping(true);
+  if (typeof renderInvestment === "function") renderInvestment(true);
 }
 
 /* ----------------- BOOTSTRAP APP ----------------- */
 
 window.addEventListener("DOMContentLoaded", () => {
+  ["touchstart", "pointerdown"].forEach(evt => {
+    document.addEventListener(evt, () => {
+      lastTouchInteractionMs = Date.now();
+    }, { passive: true });
+  });
+
   updateClockWIB();
   setInterval(() => {
     updateClockWIB();
@@ -2737,3 +2959,9 @@ window.addEventListener("DOMContentLoaded", () => {
   initPWAManager();
   initFirebaseApp();
 });
+'''
+
+with open("app.js", "w", encoding="utf-8") as f:
+    f.write(app_js)
+
+print("Updated app.js successfully.")
