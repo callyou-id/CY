@@ -1,4 +1,4 @@
-app_js = r'''/* =========================================================
+/* =========================================================
    call you — STAR GROUP | Core Application & Shared Engine (app.js)
    Auth, Firebase RTDB Listeners, IDX Helpers, Order Book BPJS Parser,
    Chart Modal, History, News/Macro, Admin Studio & Global Bootstrap
