@@ -118,6 +118,238 @@ function cekGapOpen() {
   showToast("Menyinkronkan harga pembukaan 09:00 WIB dari Firebase...", "info");
 }
 
+function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
+  const item = getMergedLiveSignal(rawItem, "BPJS");
+  const isValid = item.sinyal === "VALID BPJS";
+  const isWatch = item.sinyal === "WATCHLIST" || item.sinyal === "WATCHLIST PAGI";
+  const isAvoid = item.sinyal === "AVOID" || item.sinyal === "BATAL ORDERBOOK" || item.sinyal === "LEWATI GAP";
+  const isHitTp = item.status_live_tpsl === "HIT TP";
+  const isHitSl = item.status_live_tpsl === "HIT SL";
+
+  const ev = evaluasiKelayakanBPJS(item);
+  const obInfo = getOrderBookBadgeInfo(item);
+  const rowKey = `${isPriority ? "rec" : "main"}_${item.ticker}`;
+  const chartKey = `bpjs_${rowKey}_${idx}`;
+  const isOpenDetail = expandedCards.has(rowKey);
+
+  const openPx = Number(item.harga_open || 0);
+  const closePrev = Number(item.harga_close || 0);
+  const livePx = Number(item.harga_live || closePrev || 0);
+  const displayPct = Number(item.persen_live ?? item.persen_naik ?? 0);
+  const diffNominal = closePrev > 0 && livePx > 0 ? Math.round(livePx - closePrev) : 0;
+
+  const isUp = displayPct > 0;
+  const isDown = displayPct < 0;
+  const priceTrendColor = isHitSl || isDown ? "text-rose-400" : isUp || isHitTp ? "text-[#00D67E]" : "text-slate-400";
+  const arrowIcon = isHitSl || isDown ? "▼" : isUp || isHitTp ? "▲" : "";
+
+  const pillClass = isHitSl || isAvoid
+    ? "watchlist-pill watchlist-pill-risk"
+    : isWatch
+    ? "watchlist-pill watchlist-pill-warn"
+    : "watchlist-pill";
+
+  const pillLabel = isHitTp
+    ? "⚡ HIT TP"
+    : isHitSl
+    ? "✕ HIT SL"
+    : isPriority
+    ? `⚡ ${ev.skor}pt`
+    : isValid
+    ? `⚡ BUY • ${ev.skor}`
+    : isWatch
+    ? `WATCH • ${ev.skor}`
+    : `${item.sinyal}`;
+
+  const logoHtml = typeof renderLogoEmiten === "function"
+    ? renderLogoEmiten(item.ticker, "md")
+    : `<div class="emiten-logo-wrap"><span class="emiten-logo-fallback text-[#00D67E]">${escapeHtmlAttr(item.ticker)}</span></div>`;
+
+  const namaEmiten = typeof getNamaEmiten === "function"
+    ? getNamaEmiten(item.ticker, item.nama_perusahaan)
+    : (item.nama_perusahaan || item.status_bandar || "Emiten BEI");
+
+  const series = item.riwayat_harga || null;
+  const intradaySeries = item.intraday_series || null;
+  const chartTone = isHitSl || isAvoid || displayPct < 0 ? "rose" : isWatch ? "amber" : "mint";
+
+  const sparklineHtml = typeof buatWatchlistSparklineSVG === "function"
+    ? buatWatchlistSparklineSVG(chartKey, {
+        ticker: item.ticker,
+        price: livePx,
+        pct: displayPct,
+        tone: chartTone,
+        series,
+        intradaySeries,
+        signalPayload: {
+          ticker: item.ticker,
+          strategyType: "BPJS",
+          sinyal: item.sinyal,
+          badge: isValid ? "BUY" : item.sinyal,
+          subtitle: `${item.status_bandar || "Akumulasi Bandar"} • Dom Top 3: ${item.dominasi_top3}%`,
+          close: item.harga_close,
+          live: livePx,
+          open: openPx,
+          pct: displayPct,
+          entry: item.max_beli_pagi,
+          tp: item.target_tp,
+          sl: item.cut_loss,
+          skor_broksum: item.skor_broksum,
+          skor_orderbook: item.skor_orderbook,
+          skor_final: item.skor_final,
+          orderbook_metrics: item.orderbook_metrics,
+          reason: item.alasan || "-",
+          series,
+          intradaySeries
+        }
+      })
+    : "";
+
+  const tanggalCall = item.tanggal_call || appState.tanggal_bursa || "-";
+  const jamUpdateWIB = formatWaktuWIB(appState.updated_at);
+  const wrText = ev.wrStat.hasHistory ? `WR ${ev.wrStat.winrate}% (${ev.wrStat.tp}/${ev.wrStat.total})` : `Skor ${ev.skor}/100`;
+
+  let gapBadgeClass = "bg-elevated text-slate-300 border-stroke";
+  let gapBadgeText = "MENUNGGU 09:00";
+  let gapDescText = "Otomatis terisi saat pembukaan bursa 09:00 WIB.";
+
+  if (openPx > 0 || livePx !== closePrev) {
+    const gapPctStr = `${item.selisih_gap_persen >= 0 ? "+" : ""}${item.selisih_gap_persen}%`;
+    if (item.status_gap === "LAYAK BELI" || openPx === 0) {
+      gapBadgeClass = isHitSl
+        ? "bg-rose-500/15 text-rose-400 border-rose-500/40"
+        : "bg-[#0D2B20] text-[#00D67E] border-[#1B4B39]";
+      gapBadgeText = isHitTp ? "HIT TP ✓" : isHitSl ? "HIT SL ✕" : (openPx > 0 ? "LAYAK BELI" : "LIVE TRACKING");
+      gapDescText = openPx > 0
+        ? `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) • Live: ${formatIdr(livePx)} (${item.status_live_tpsl})`
+        : `Harga Live: ${formatIdr(livePx)} (${formatPersenDinamis(displayPct)}) • ${item.status_live_tpsl}`;
+    } else {
+      gapBadgeClass = "bg-rose-500/15 text-rose-400 border-rose-500/40";
+      gapBadgeText = "LEWATI GAP";
+      gapDescText = `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) melewati Max Entry ${formatIdr(item.max_beli_pagi)}.`;
+    }
+  }
+
+  const buyersHtml = (item.top_buyers || []).map(b => `
+    <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
+      <span class="font-mono font-bold text-[#00D67E]">${b.kode} <span class="text-slate-400 font-normal">@${b.buy_avg} (${b.avg_order_juta || 0}jt)</span></span>
+      <span class="font-mono text-slate-200">+${b.net_miliar}M</span>
+    </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
+
+  const sellersHtml = (item.top_sellers || []).map(s => `
+    <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
+      <span class="font-mono font-bold text-rose-400">${s.kode}</span>
+      <span class="font-mono text-slate-300">${s.net_miliar}M</span>
+    </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
+
+  return `
+    <div class="watchlist-row">
+      <!-- Baris Utama Gaya Watchlist (3 Kolom: Emiten + Sparkline + Harga & Perubahan) -->
+      <div onclick="toggleDetailEmiten('${escapeHtmlAttr(rowKey)}')" class="watchlist-row-main">
+        <!-- Kolom Kiri: Logo Bulat + Ticker + Pill + Nama Perusahaan -->
+        <div class="flex items-center gap-3 min-w-0">
+          ${logoHtml}
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-sm sm:text-base font-extrabold font-mono text-white tracking-tight">${escapeHtmlAttr(item.ticker)}</span>
+              <span class="${pillClass}">${pillLabel}</span>
+            </div>
+            <p class="text-[11px] text-slate-400 truncate mt-0.5">${escapeHtmlAttr(namaEmiten)}</p>
+          </div>
+        </div>
+
+        <!-- Kolom Tengah: Mini Sparkline (Ketuk untuk buka Chart Garis Entry/TP/SL) -->
+        <div onclick="event.stopPropagation()" class="flex items-center justify-center">
+          ${sparklineHtml}
+        </div>
+
+        <!-- Kolom Kanan: Harga Terakhir + Selisih Poin & Persentase -->
+        <div class="text-right font-mono min-w-0">
+          <div class="text-sm sm:text-base font-extrabold text-white leading-tight">
+            ${formatAngkaLokal(livePx)}
+          </div>
+          <div class="text-[11px] font-bold ${priceTrendColor} flex items-center justify-end gap-1 mt-0.5 whitespace-nowrap">
+            ${arrowIcon ? `<span class="text-[9px]">${arrowIcon}</span>` : ""}
+            <span>${Math.abs(diffNominal).toLocaleString("id-ID")} (${formatPersenDinamis(displayPct)})</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Strip Eksekusi Cepat (Entry / TP / SL / Dom Bandar) -->
+      <div class="px-4 sm:px-5 pb-2.5 flex items-center justify-between gap-2 flex-wrap text-[10px] sm:text-[11px] font-mono text-slate-400">
+        <div class="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <span>Entry <strong class="text-white">${formatAngkaLokal(item.max_beli_pagi)}</strong></span>
+          <span class="text-slate-600">•</span>
+          <span>TP <strong class="text-[#00E58B]">${formatAngkaLokal(item.target_tp)}</strong></span>
+          <span class="text-slate-600">•</span>
+          <span>SL <strong class="text-rose-400">${formatAngkaLokal(item.cut_loss)}</strong></span>
+          <span class="hidden sm:inline text-slate-600">•</span>
+          <span class="hidden sm:inline">Dom <strong class="text-slate-200">${item.dominasi_top3}%</strong></span>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <button type="button" onclick="bukaModalChartByKey('${escapeHtmlAttr(chartKey)}')" class="text-[#00D67E] font-bold hover:underline">Chart ⤢</button>
+          <button type="button" onclick="toggleDetailEmiten('${escapeHtmlAttr(rowKey)}')" class="text-slate-300 hover:text-white font-semibold">
+            ${isOpenDetail ? "Tutup ▲" : "Detail ▼"}
+          </button>
+        </div>
+      </div>
+
+      <!-- Panel Detail Expandable (Broksum, Cek Gap Open, Analisis & Tombol Aksi) -->
+      <div class="${isOpenDetail ? 'px-4 sm:px-5 pb-4 pt-2 border-t border-stroke/70 bg-canvas/55 space-y-3 animate-card' : 'hidden'}">
+        <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-200">${wrText}</span>
+            <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-300">Dom Top 3: ${item.dominasi_top3}%</span>
+            <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-300">Avg Bandar: ${item.buy_avg_bandar}</span>
+            ${obInfo.badgeText ? `<span class="px-2 py-0.5 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[#00D67E]">${escapeHtmlAttr(obInfo.badgeText)}</span>` : ""}
+          </div>
+          <span class="text-[10px] text-slate-400">Call: ${tanggalCall} • ${jamUpdateWIB}</span>
+        </div>
+
+        <div class="bg-surface border border-stroke rounded-xl px-3.5 py-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-[11px] font-semibold text-slate-200">Open 09:00 WIB:</span>
+              <strong class="text-xs font-mono ${openPx > 0 ? 'text-white' : 'text-slate-400'}">${openPx > 0 ? formatIdr(openPx) : '-'}</strong>
+            </div>
+            <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full border font-bold shrink-0 ${gapBadgeClass}">
+              ${gapBadgeText}
+            </span>
+          </div>
+          <p class="text-[11px] font-mono ${openPx > 0 ? (item.status_gap === 'LAYAK BELI' && !isHitSl ? 'text-[#00D67E]' : 'text-rose-400') : 'text-slate-400'} mt-1">
+            ${gapDescText}
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-surface p-3.5 rounded-xl border border-stroke">
+          <div>
+            <span class="text-[10px] font-bold uppercase tracking-wider text-[#00D67E] block mb-1.5">Top 5 Net Buyer</span>
+            ${buyersHtml}
+          </div>
+          <div>
+            <span class="text-[10px] font-bold uppercase tracking-wider text-rose-400 block mb-1.5">Top 5 Net Seller</span>
+            ${sellersHtml}
+          </div>
+        </div>
+
+        <div class="bg-surface border border-stroke px-3.5 py-3 rounded-xl">
+          <span class="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block mb-0.5">Analisis Bandar & Teknikal</span>
+          <p class="text-xs text-slate-200 leading-relaxed">${item.alasan}</p>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+          <button type="button" onclick="salinPlanEmiten('${item.ticker}')" class="bg-[#00D67E] hover:bg-[#00E889] text-[#05140E] font-extrabold px-4 py-1.5 rounded-full transition active:scale-95">
+            Salin Plan ${item.ticker}
+          </button>
+          <div class="flex items-center gap-3 font-mono text-[11px]">
+            <button type="button" onclick="bukaModalChartByKey('${escapeHtmlAttr(chartKey)}')" class="text-[#00D67E] font-bold hover:underline">Buka Garis TP/SL ⤢</button>
+            <a href="https://www.tradingview.com/chart/?symbol=IDX:${item.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">TradingView ↗</a>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
 function renderRekomendasiBPJS(listByPrice, animClass = "") {
   const box = document.getElementById("box-rekomendasi-bpjs");
   if (!box) return;
@@ -148,8 +380,6 @@ function renderRekomendasiBPJS(listByPrice, animClass = "") {
     return;
   }
 
-  const jamUpdateWIB = formatWaktuWIB(appState.updated_at);
-
   box.innerHTML = `
     <div class="flex items-end justify-between px-1">
       <div>
@@ -160,94 +390,8 @@ function renderRekomendasiBPJS(listByPrice, animClass = "") {
         ${candidates.length} PILIHAN
       </span>
     </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      ${candidates.map(({ item, eval: ev }, idx) => {
-        const tanggalCall = item.tanggal_call || appState.tanggal_bursa || "-";
-        const wrLabel = ev.wrStat.hasHistory
-          ? `WR ${ev.wrStat.winrate}% (${ev.wrStat.tp}/${ev.wrStat.total})`
-          : `Skor ${ev.skor}/100`;
-        const series = item.riwayat_harga || null;
-        const intradaySeries = item.intraday_series || null;
-        const livePx = Number(item.harga_live || item.harga_close || 0);
-        const openPx = Number(item.harga_open || 0);
-        const livePct = Number(item.persen_live ?? item.persen_naik ?? 0);
-        const isHitTp = item.status_live_tpsl === "HIT TP";
-        const isHitSl = item.status_live_tpsl === "HIT SL";
-        const badgeLabel = isHitTp ? "HIT TP ✓" : isHitSl ? "HIT SL ✕" : "BUY";
-        const badgeClass = isHitSl
-          ? "bg-rose-500 text-white"
-          : "bg-[#00D67E] text-[#05140E]";
-
-        const chartHtml = buatChartSinyalSVG(`bpjs_rec_${item.ticker}_${idx}`, {
-          ticker: item.ticker,
-          price: livePx,
-          pct: livePct,
-          tone: isHitSl || livePct < 0 ? "rose" : "mint",
-          compact: true,
-          series,
-          intradaySeries,
-          signalPayload: {
-            ticker: item.ticker,
-            strategyType: "BPJS",
-            badge: "BUY PRIORITAS",
-            subtitle: `${item.status_bandar || "Akumulasi Bandar"} • Dom Top 3: ${item.dominasi_top3}%`,
-            close: item.harga_close,
-            live: livePx,
-            open: openPx,
-            pct: livePct,
-            entry: item.max_beli_pagi,
-            tp: item.target_tp,
-            sl: item.cut_loss,
-            reason: item.alasan || "-",
-            series,
-            intradaySeries
-          }
-        });
-        return `
-          <div class="signal-card bg-surface border border-[#1F4E3C] rounded-2xl p-4 sm:p-5 space-y-3.5${animClass}">
-            <div class="flex items-start justify-between gap-2.5">
-              <div class="flex items-center gap-3 min-w-0">
-                <div class="h-10 w-10 shrink-0 rounded-xl bg-white text-[#080D0B] font-mono font-extrabold text-xs flex items-center justify-center shadow-sm">
-                  ${escapeHtmlAttr(item.ticker)}
-                </div>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="text-lg font-extrabold font-mono text-white">${item.ticker}</span>
-                    <span class="text-xs font-mono font-bold ${livePct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(livePct)}</span>
-                    <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-[#00D67E]">${wrLabel}</span>
-                  </div>
-                  <p class="text-[11px] text-slate-400 truncate mt-0.5">
-                    ${escapeHtmlAttr(item.status_bandar || "Akumulasi Bandar")} • Dom ${item.dominasi_top3}%
-                  </p>
-                </div>
-              </div>
-              <span class="px-3 py-1 rounded-lg ${badgeClass} text-[11px] font-mono font-extrabold shrink-0">${badgeLabel}</span>
-            </div>
-
-            ${chartHtml}
-
-            <div class="grid grid-cols-3 gap-2 text-xs font-mono items-end">
-              <div>
-                <span class="text-[11px] text-slate-400 block">Entry</span>
-                <strong class="text-white text-sm font-extrabold block mt-0.5">${formatAngkaLokal(item.max_beli_pagi)}</strong>
-                ${openPx > 0 ? `<span class="text-[9px] text-[#00D67E] block">Open ${formatAngkaLokal(openPx)}</span>` : ""}
-              </div>
-              <div>
-                <span class="text-[11px] text-slate-400 block mb-1">Target TP</span>
-                <span class="inline-block w-full text-center bg-[#0D2B20] border border-[#184E3A] text-[#00E58B] font-bold py-1 px-2 rounded-lg text-xs">${formatAngkaLokal(item.target_tp)}</span>
-              </div>
-              <div>
-                <span class="text-[11px] text-slate-400 block mb-1">Cut Loss SL</span>
-                <span class="inline-block w-full text-center bg-[#2B1218] border border-[#4C1D28] text-rose-400 font-bold py-1 px-2 rounded-lg text-xs">${formatAngkaLokal(item.cut_loss)}</span>
-              </div>
-            </div>
-
-            <div class="flex items-center justify-between pt-2 border-t border-stroke text-[11px] font-mono text-slate-400">
-              <span>Call: ${tanggalCall} • ${jamUpdateWIB}</span>
-              <button type="button" onclick="salinPlanEmiten('${item.ticker}')" class="text-[#00D67E] font-bold hover:underline">Salin Plan</button>
-            </div>
-          </div>`;
-      }).join("")}
+    <div class="watchlist-container mint-border-glow${animClass}">
+      ${candidates.map(({ item }, idx) => buatBarisWatchlistBPJS(item, idx, true)).join("")}
     </div>`;
 }
 
@@ -306,198 +450,11 @@ function renderKartu(silentUpdate = false) {
   }
 
   renderedOnceFlags.bpjs = true;
-  const jamUpdateWIB = formatWaktuWIB(appState.updated_at);
 
-  container.innerHTML = list.map((rawItem, idx) => {
-    const item = getMergedLiveSignal(rawItem, "BPJS");
-    const isValid = item.sinyal === "VALID BPJS";
-    const isWatch = item.sinyal === "WATCHLIST";
-    const isAvoid = item.sinyal === "AVOID";
-    const isHitTp = item.status_live_tpsl === "HIT TP";
-    const isHitSl = item.status_live_tpsl === "HIT SL";
-
-    const badgeStyle = isHitTp
-      ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-      : isHitSl
-      ? "bg-rose-500 text-white border-rose-500"
-      : isValid
-      ? "bg-[#00D67E] text-[#05140E] border-[#00D67E]"
-      : isWatch
-      ? "bg-amber-400/15 text-amber-300 border-amber-400/40"
-      : "bg-rose-500/15 text-rose-400 border-rose-500/40";
-
-    const badgeLabel = isHitTp
-      ? "HIT TP ✓"
-      : isHitSl
-      ? "HIT SL ✕"
-      : (isValid ? "BUY" : item.sinyal);
-
-    const tanggalCall = item.tanggal_call || appState.tanggal_bursa || "-";
-    const ev = evaluasiKelayakanBPJS(item);
-    const wrText = ev.wrStat.hasHistory ? `WR ${ev.wrStat.winrate}% (${ev.wrStat.tp}/${ev.wrStat.total})` : `Skor ${ev.skor}/100`;
-    const isOpenDetail = expandedCards.has(item.ticker);
-    const series = item.riwayat_harga || null;
-    const intradaySeries = item.intraday_series || null;
-
-    const openPx = Number(item.harga_open || 0);
-    const livePx = Number(item.harga_live || item.harga_close || 0);
-    const displayPct = Number(item.persen_live ?? item.persen_naik ?? 0);
-    const chartTone = isHitSl || isAvoid || displayPct < 0 ? "rose" : isWatch ? "amber" : "mint";
-
-    let gapBadgeClass = "bg-elevated text-slate-300 border-stroke";
-    let gapBadgeText = "MENUNGGU 09:00";
-    let gapDescText = "Otomatis terisi saat pembukaan bursa 09:00 WIB.";
-
-    if (openPx > 0 || livePx !== Number(item.harga_close || 0)) {
-      const gapPctStr = `${item.selisih_gap_persen >= 0 ? "+" : ""}${item.selisih_gap_persen}%`;
-      if (item.status_gap === "LAYAK BELI" || openPx === 0) {
-        gapBadgeClass = isHitSl
-          ? "bg-rose-500/15 text-rose-400 border-rose-500/40"
-          : "bg-[#0D2B20] text-[#00D67E] border-[#1B4B39]";
-        gapBadgeText = isHitTp ? "HIT TP ✓" : isHitSl ? "HIT SL ✕" : (openPx > 0 ? "LAYAK BELI" : "LIVE TRACKING");
-        gapDescText = openPx > 0
-          ? `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) • Live: ${formatIdr(livePx)} (${item.status_live_tpsl})`
-          : `Harga Live: ${formatIdr(livePx)} (${formatPersenDinamis(displayPct)}) • ${item.status_live_tpsl}`;
-      } else {
-        gapBadgeClass = "bg-rose-500/15 text-rose-400 border-rose-500/40";
-        gapBadgeText = "LEWATI GAP";
-        gapDescText = `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) melewati Max Entry ${formatIdr(item.max_beli_pagi)}.`;
-      }
-    }
-
-    const chartHtml = buatChartSinyalSVG(`bpjs_main_${item.ticker}_${idx}`, {
-      ticker: item.ticker,
-      price: livePx,
-      pct: displayPct,
-      tone: chartTone,
-      series,
-      intradaySeries,
-      signalPayload: {
-        ticker: item.ticker,
-        strategyType: "BPJS",
-        badge: isValid ? "BUY" : item.sinyal,
-        subtitle: `${item.status_bandar || "Akumulasi Bandar"} • Dom Top 3: ${item.dominasi_top3}%`,
-        close: item.harga_close,
-        live: livePx,
-        open: openPx,
-        pct: displayPct,
-        entry: item.max_beli_pagi,
-        tp: item.target_tp,
-        sl: item.cut_loss,
-        reason: item.alasan || "-",
-        series,
-        intradaySeries
-      }
-    });
-
-    const buyersHtml = (item.top_buyers || []).map(b => `
-      <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
-        <span class="font-mono font-bold text-[#00D67E]">${b.kode} <span class="text-slate-400 font-normal">@${b.buy_avg} (${b.avg_order_juta || 0}jt)</span></span>
-        <span class="font-mono text-slate-200">+${b.net_miliar}M</span>
-      </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
-
-    const sellersHtml = (item.top_sellers || []).map(s => `
-      <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
-        <span class="font-mono font-bold text-rose-400">${s.kode}</span>
-        <span class="font-mono text-slate-300">${s.net_miliar}M</span>
-      </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
-
-    return `
-      <article class="signal-card bg-surface border border-stroke rounded-2xl p-4 sm:p-5 space-y-3.5${animClass}">
-        <div class="flex justify-between items-start gap-2.5">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="h-10 w-10 shrink-0 rounded-xl bg-white text-[#080D0B] font-mono font-extrabold text-xs flex items-center justify-center shadow-sm">
-              ${escapeHtmlAttr(item.ticker)}
-            </div>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <h2 class="text-lg sm:text-xl font-extrabold font-mono text-white tracking-tight">${item.ticker}</h2>
-                <span class="text-xs font-mono font-bold ${displayPct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${formatPersenDinamis(displayPct)}</span>
-                <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-200">${formatIdr(livePx)}</span>
-                <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-300">${wrText}</span>
-              </div>
-              <p class="text-xs text-slate-400 truncate mt-0.5">
-                ${escapeHtmlAttr(item.nama_perusahaan || item.status_bandar || "Akumulasi Bandar")} • Dom Top 3: <span class="text-white font-mono">${item.dominasi_top3}%</span>
-              </p>
-            </div>
-          </div>
-          <span class="px-3.5 py-1 text-xs font-mono font-extrabold rounded-lg border shrink-0 ${badgeStyle}">${badgeLabel}</span>
-        </div>
-
-        ${chartHtml}
-
-        <div class="grid grid-cols-3 gap-2.5 text-xs font-mono items-end">
-          <div>
-            <span class="text-[11px] text-slate-400 block">Entry</span>
-            <strong class="text-white text-base sm:text-lg font-extrabold block mt-0.5">${formatAngkaLokal(item.max_beli_pagi)}</strong>
-            <span class="text-[9px] text-slate-400 block">Close ${formatAngkaLokal(item.harga_close)}</span>
-          </div>
-          <div>
-            <span class="text-[11px] text-slate-400 block mb-1">Target TP</span>
-            <span class="inline-block w-full text-center bg-[#0D2B20] border border-[#184E3A] text-[#00E58B] font-extrabold py-1.5 px-2 rounded-lg text-sm">
-              ${formatAngkaLokal(item.target_tp)}
-            </span>
-            <span class="text-[9px] text-slate-500 block text-center mt-0.5">Avg ${item.buy_avg_bandar}</span>
-          </div>
-          <div>
-            <span class="text-[11px] text-slate-400 block mb-1">Cut Loss SL</span>
-            <span class="inline-block w-full text-center bg-[#2B1218] border border-[#4C1D28] text-rose-400 font-extrabold py-1.5 px-2 rounded-lg text-sm">
-              ${formatAngkaLokal(item.cut_loss)}
-            </span>
-            <span class="text-[9px] text-slate-500 block text-center mt-0.5">Val ${item.nilai_transaksi_miliar}M</span>
-          </div>
-        </div>
-
-        <div class="bg-canvas border border-stroke rounded-xl px-3.5 py-2.5">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="text-[11px] font-semibold text-slate-200">Open 09:00 WIB:</span>
-              <strong class="text-xs font-mono ${openPx > 0 ? 'text-white' : 'text-slate-400'}">${openPx > 0 ? formatIdr(openPx) : '-'}</strong>
-            </div>
-            <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full border font-bold shrink-0 ${gapBadgeClass}">
-              ${gapBadgeText}
-            </span>
-          </div>
-          <p class="text-[11px] font-mono ${openPx > 0 ? (item.status_gap === 'LAYAK BELI' && !isHitSl ? 'text-[#00D67E]' : 'text-rose-400') : 'text-slate-400'} mt-1">
-            ${gapDescText}
-          </p>
-        </div>
-
-        <div class="${isOpenDetail ? 'space-y-3 pt-1' : 'hidden'}">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-canvas p-3.5 rounded-xl border border-stroke">
-            <div>
-              <span class="text-[10px] font-bold uppercase tracking-wider text-[#00D67E] block mb-1.5">Top 5 Net Buyer</span>
-              ${buyersHtml}
-            </div>
-            <div>
-              <span class="text-[10px] font-bold uppercase tracking-wider text-rose-400 block mb-1.5">Top 5 Net Seller</span>
-              ${sellersHtml}
-            </div>
-          </div>
-
-          <div class="bg-canvas border border-stroke px-3.5 py-3 rounded-xl">
-            <span class="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block mb-0.5">Analisis (${tanggalCall} • ${jamUpdateWIB})</span>
-            <p class="text-xs text-slate-200 leading-relaxed">${item.alasan}</p>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-stroke text-xs">
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="toggleDetailEmiten('${item.ticker}')" class="bg-elevated hover:bg-stroke border border-stroke text-white font-semibold px-3.5 py-1.5 rounded-full transition">
-              ${isOpenDetail ? 'Tutup Detail ▲' : 'Detail & Broksum ▼'}
-            </button>
-            <button type="button" onclick="salinPlanEmiten('${item.ticker}')" class="bg-canvas hover:bg-elevated border border-stroke text-slate-300 font-semibold px-3.5 py-1.5 rounded-full transition">
-              Salin
-            </button>
-          </div>
-          <div class="flex items-center gap-2.5 font-mono text-[11px]">
-            <button type="button" onclick="bukaModalChartByKey('bpjs_main_${item.ticker}_${idx}')" class="text-[#00D67E] font-bold hover:underline">Chart TP/SL ⤢</button>
-            <span class="text-slate-600">|</span>
-            <a href="https://www.tradingview.com/chart/?symbol=IDX:${item.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">TradingView ↗</a>
-          </div>
-        </div>
-      </article>`;
-  }).join("");
+  container.innerHTML = `
+    <div class="watchlist-container${animClass}">
+      ${list.map((rawItem, idx) => buatBarisWatchlistBPJS(rawItem, idx, false)).join("")}
+    </div>`;
 }
 
 function renderFunnel() {
@@ -511,16 +468,33 @@ function renderFunnel() {
     return;
   }
 
-  tbody.innerHTML = list.map(s => `
-    <tr class="${s.dipilih_ai ? 'bg-[#0D2B20]/40' : ''}">
-      <td class="py-2.5 px-4 font-bold text-white">${s.ticker}</td>
-      <td class="py-2.5 px-4 text-slate-300">${s.harga_close || '-'}</td>
-      <td class="py-2.5 px-4 ${s.persen_naik >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${s.persen_naik >= 0 ? '+' : ''}${s.persen_naik}%</td>
-      <td class="py-2.5 px-4 text-slate-300">${s.nilai_transaksi_miliar}M</td>
-      <td class="py-2.5 px-4">
-        ${s.dipilih_ai
-          ? '<span class="px-2.5 py-0.5 rounded-full bg-[#0D2B20] text-[#00D67E] border border-[#1B4B39] text-[10px] font-bold">TERPILIH</span>'
-          : '<span class="text-slate-500 text-[10px]">Cadangan</span>'}
-      </td>
-    </tr>`).join("");
+  tbody.innerHTML = list.map(s => {
+    const logoMini = typeof renderLogoEmiten === "function"
+      ? renderLogoEmiten(s.ticker, "sm")
+      : "";
+    const namaMini = typeof getNamaEmiten === "function"
+      ? getNamaEmiten(s.ticker, s.nama_perusahaan)
+      : "";
+
+    return `
+      <tr class="${s.dipilih_ai ? 'bg-[#0D2B20]/40' : ''}">
+        <td class="py-2.5 px-4">
+          <div class="flex items-center gap-2.5">
+            ${logoMini}
+            <div class="min-w-0">
+              <span class="font-bold text-white block">${escapeHtmlAttr(s.ticker)}</span>
+              ${namaMini ? `<span class="font-sans text-[10px] text-slate-400 block truncate max-w-[160px]">${escapeHtmlAttr(namaMini)}</span>` : ""}
+            </div>
+          </div>
+        </td>
+        <td class="py-2.5 px-4 text-slate-300">${s.harga_close || '-'}</td>
+        <td class="py-2.5 px-4 ${s.persen_naik >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${s.persen_naik >= 0 ? '+' : ''}${s.persen_naik}%</td>
+        <td class="py-2.5 px-4 text-slate-300">${s.nilai_transaksi_miliar}M</td>
+        <td class="py-2.5 px-4">
+          ${s.dipilih_ai
+            ? '<span class="px-2.5 py-0.5 rounded-full bg-[#0D2B20] text-[#00D67E] border border-[#1B4B39] text-[10px] font-bold">TERPILIH</span>'
+            : '<span class="text-slate-500 text-[10px]">Cadangan</span>'}
+        </td>
+      </tr>`;
+  }).join("");
 }
