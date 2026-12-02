@@ -3,13 +3,13 @@
    Auto-Update Cache untuk index.html, style.css & Modul JS
    ========================================================= */
 
-const CACHE_NAME = "callyou-stargroup-v3.3";
+const CACHE_NAME = "callyou-stargroup-v3.4";
 
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./style.css?v=20261201",
-  "./app.js?v=20261201",
+  "./app.js?v=20261203",
   "./bpjs.js?v=20261201",
   "./scalping.js?v=20261201",
   "./investment.js?v=20261201",
