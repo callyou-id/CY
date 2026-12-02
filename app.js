@@ -1,3 +1,8 @@
+
+
+
+Ikon JS
+app
 /* =========================================================
    call you — STAR GROUP | Core Application & Shared Engine (app.js)
    Auth, Firebase RTDB Listeners, IDX Helpers, Order Book BPJS Parser,
@@ -476,12 +481,19 @@ function getMergedLiveSignal(item, modeOverride = null) {
 
   const cachedSeries = Array.isArray(cached?.intraday_series) ? cached.intraday_series : [];
   const fbSeries = Array.isArray(item.intraday_series) ? item.intraday_series : [];
-  const intraSeries = cachedSeries.length >= fbSeries.length && cachedSeries.length >= 1
-    ? cachedSeries
-    : fbSeries;
+  const bufSeries = Array.isArray(liveTickBuffer[tk]) ? liveTickBuffer[tk] : [];
 
-  const highPx = Math.max(livePx, Number(cached?.high_today || 0), Number(item.high_today || 0));
-  const lowCandidates = [livePx, Number(cached?.low_today || 0), Number(item.low_today || 0)].filter(v => v > 0);
+  let intraSeries = fbSeries;
+  if (cachedSeries.length >= intraSeries.length && cachedSeries.length >= 1) {
+    intraSeries = cachedSeries;
+  }
+  if (intraSeries.length < 2 && bufSeries.length >= 2) {
+    intraSeries = bufSeries;
+  }
+
+  const hasLiveSessionData = openPx > 0 || cLive > 0 || (fbLive > 0 && fbLive !== closePrev);
+  const highPx = Math.max(livePx, openPx, Number(cached?.high_today || 0), Number(item.high_today || 0));
+  const lowCandidates = [livePx, openPx, Number(cached?.low_today || 0), Number(item.low_today || 0)].filter(v => v > 0);
   const lowPx = lowCandidates.length > 0 ? Math.min(...lowCandidates) : livePx;
 
   let statusLiveTpsl = item.status_live_tpsl || "MENUNGGU SESI";
@@ -489,7 +501,7 @@ function getMergedLiveSignal(item, modeOverride = null) {
     statusLiveTpsl = "WATCHLIST PAGI";
   } else if (rawSinyalUpper === "BATAL ORDERBOOK") {
     statusLiveTpsl = "BATAL ORDERBOOK";
-  } else if (openPx > 0 || livePx > 0) {
+  } else if (hasLiveSessionData) {
     const defaultActive = isMarketOpenWIB() ? "LIVE MARKET" : "SESI AKTIF";
     statusLiveTpsl = deteksiHitTpslKronologis(intraSeries, tp, sl, highPx, lowPx, defaultActive);
   }
@@ -628,7 +640,12 @@ function buatChartSinyalSVG(uidKey, opts = {}) {
   const heightClass = isCompact ? "h-12 sm:h-14" : "h-24";
   const marketOpen = isMarketOpenWIB();
   const intraVals = extractSeriesArray(opts.intradaySeries);
-  const externalSeries = intraVals.length >= 2 ? intraVals : extractSeriesArray(opts.series);
+  const bufVals = extractSeriesArray(liveTickBuffer[ticker]);
+  const externalSeries = intraVals.length >= 2
+    ? intraVals
+    : bufVals.length >= 2
+    ? bufVals
+    : extractSeriesArray(opts.series);
 
   const stratType = inferStrategyFromKey(uidKey, opts.signalPayload || opts);
 
@@ -765,23 +782,25 @@ function bangunPayloadChartDariState(ticker, stratHint = "") {
   }
 
   if ((hint === "SCALPING" || (!hint && !bpjsItem)) && scalpItem) {
-    const entry = Number(scalpItem.area_beli_max || scalpItem.harga_sekarang || 0);
+    const sc = typeof getMergedLiveScalp === "function" ? getMergedLiveScalp(scalpItem) : scalpItem;
+    const rawEntry = Number(sc.area_beli_max || sc.harga_sekarang || 0);
+    const cal = kalibrasiLevelTpsl(rawEntry, sc.target_tp1 || sc.target_tp, sc.cut_loss, "SCALPING");
     return {
       ticker: tk,
       strategyType: "SCALPING",
-      badge: scalpItem.status_scalp || "SCALP READY",
-      sinyal: scalpItem.status_scalp || "SCALP READY",
-      close: scalpItem.harga_sekarang,
-      live: scalpItem.harga_sekarang,
-      open: scalpItem.harga_open,
-      pct: scalpItem.persen_harian,
-      entry,
-      tp: scalpItem.target_tp1 || scalpItem.target_tp,
-      sl: scalpItem.cut_loss,
-      reason: scalpItem.catatan || "Momentum intraday & volume breakout.",
+      badge: sc.status_scalp || "SCALP READY",
+      sinyal: sc.status_scalp || "SCALP READY",
+      close: sc.harga_sekarang,
+      live: sc.harga_sekarang,
+      open: sc.harga_open,
+      pct: sc.persen_harian,
+      entry: cal.entry,
+      tp: cal.tp,
+      sl: cal.sl,
+      reason: sc.catatan || "Momentum intraday & volume breakout.",
       subtitle: "Intraday Scalping • Level Entry, TP1 & SL",
-      intradaySeries: scalpItem.intraday_series,
-      series: scalpItem.riwayat_harga
+      intradaySeries: sc.intraday_series,
+      series: sc.riwayat_harga
     };
   }
 
@@ -1195,7 +1214,7 @@ function bukaModalChart(sinyal) {
 
     chart.timeScale().fitContent();
 
-    requestAnimationFrame(() => {
+    const resizeChartCanvas = () => {
       if (!activeTvChart) return;
       const w = container.clientWidth;
       const h = container.clientHeight || 270;
@@ -1205,7 +1224,9 @@ function bukaModalChart(sinyal) {
           activeTvChart.timeScale().fitContent();
         } catch (_) {}
       }
-    });
+    };
+    requestAnimationFrame(resizeChartCanvas);
+    setTimeout(resizeChartCanvas, 120);
   } else {
     const vals = points.map(p => p.value);
     const minV = Math.min(...vals, sl);
@@ -1585,6 +1606,7 @@ function evaluasiAksesMember(user, uData) {
     const st = String(latest.status || "pending");
     const exp = Number(latest.expires_at || 0);
     if (st === "approved" && (exp === 0 || exp > Date.now())) {
+      try { userRef.off(); } catch (_) {}
       evaluasiAksesMember(user, latest);
     } else if (st === "approved" && exp > 0 && exp <= Date.now()) {
       tampilkanGateExpired(user.email, exp);
@@ -1902,10 +1924,14 @@ function mulaiRealtimeDatabaseListeners(user) {
   db.ref("bpjs_history").on("value", (snap) => {
     if (isLoggingOut || !currentUser) return;
     historyRawData = snap.val();
+    if (historyRawData && typeof historyRawData === "object" && !Array.isArray(historyRawData)) {
+      Object.keys(historyRawData).forEach(k => persistedHistoryKeys.add(k));
+    }
     renderHistory();
     if (!isUserTouchingRecently()) {
       if (typeof renderKartu === "function") renderKartu(true);
       if (typeof renderScalping === "function") renderScalping(true);
+      if (typeof renderInvestment === "function") renderInvestment(true);
     }
   }, (err) => {
     if (isLoggingOut || !currentUser || !firebase.auth().currentUser) return;
@@ -2237,7 +2263,7 @@ function renderAdminMonitor() {
           <span class="px-3 py-1 rounded-full text-[10px] font-mono font-bold border ${appState.shock_halt ? 'border-rose-500/50 text-rose-400 bg-rose-500/10' : 'border-[#00D67E]/60 text-[#00D67E] bg-[#0D2B20]'}">${bpjsStatus}</span>
           <span class="h-2.5 w-2.5 rounded-full ${appState.shock_halt ? 'bg-rose-400' : 'bg-[#00D67E]'}"></span>
         </div>
-        <p class="text-[11px] font-mono text-slate-400 pt-1">Valid: <strong class="text-white">${bpjsValidCount}/${bpjsSignals.length}</strong>${bpjsWatchCount > 0 ? ` • Watch: <strong class="text-amber-300">${bpjsWatchCount}</strong>` : ""} • EOD ${appState.tanggal_bursa || "-"}</p>
+        <p class="text-[11px] font-mono text-slate-400 pt-1">Valid: <strong class="text-white">${bpjsValidCount}/${bpjsSignals.length}</strong>${bpjsWatchCount > 0 ? ` • Watch: <strong class="text-amber-300">${bpjsWatchCount}</strong>` : ""} • EOD ${escapeHtmlAttr(appState.tanggal_bursa || "-")}</p>
       </div>
 
       <div class="bg-surface border border-stroke rounded-2xl p-4 space-y-2.5">
@@ -2247,7 +2273,7 @@ function renderAdminMonitor() {
         </div>
         <div class="text-[11px] font-mono text-slate-400 space-y-0.5 pt-0.5">
           <p>Kandidat Lolos: <strong class="text-white">${scalpList.length}</strong></p>
-          <p>Heartbeat: <strong class="text-slate-200">${scalpState.updated_wib || "-"}</strong></p>
+          <p>Heartbeat: <strong class="text-slate-200">${escapeHtmlAttr(scalpState.updated_wib || "-")}</strong></p>
         </div>
       </div>
 
@@ -2298,7 +2324,7 @@ function renderAdminMonitor() {
           <h3 class="text-sm font-bold text-white">Alur Kerja Mesin BPJS</h3>
           <p class="text-[11px] text-slate-400">Scanner → AI → Broksum & Order Book 09:01</p>
         </div>
-        <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-elevated text-slate-200 border border-stroke">EOD ${appState.tanggal_bursa || "-"}</span>
+        <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-elevated text-slate-200 border border-stroke">EOD ${escapeHtmlAttr(appState.tanggal_bursa || "-")}</span>
       </div>
 
       <div class="space-y-2 text-xs font-mono">
@@ -2308,7 +2334,7 @@ function renderAdminMonitor() {
         </div>
         <div class="bg-canvas border border-stroke rounded-xl p-3 flex items-center justify-between gap-2">
           <span class="text-slate-400 shrink-0">Tahap 2 • Pilihan AI</span>
-          <strong class="text-white text-right">${terpilihTickers.length > 0 ? terpilihTickers.join(", ") : (bpjsSignals.map(x => x.ticker).join(", ") || "-")}</strong>
+          <strong class="text-white text-right">${escapeHtmlAttr(terpilihTickers.length > 0 ? terpilihTickers.join(", ") : (bpjsSignals.map(x => x.ticker).join(", ") || "-"))}</strong>
         </div>
         <div class="bg-canvas border border-stroke rounded-xl p-3 flex items-center justify-between">
           <span class="text-slate-400">Tahap 3 • Macro Risk Guard</span>
@@ -2324,13 +2350,13 @@ function renderAdminMonitor() {
               ${brokerChecks.map(b => `
                 <div class="bg-canvas border border-stroke rounded-xl px-3 py-2 flex items-center justify-between text-xs font-mono">
                   <div class="flex items-center gap-2 flex-wrap">
-                    <strong class="text-white">${b.ticker}</strong>
-                    <span class="text-[10px] text-slate-400">Dom Top 3: ${b.dom3}%</span>
-                    ${Number(b.skorOb || 0) > 0 ? `<span class="text-[10px] text-[#00D67E]">OB: ${b.skorOb}/100</span>` : ""}
+                    <strong class="text-white">${escapeHtmlAttr(b.ticker)}</strong>
+                    <span class="text-[10px] text-slate-400">Dom Top 3: ${Number(b.dom3 || 0)}%</span>
+                    ${Number(b.skorOb || 0) > 0 ? `<span class="text-[10px] text-[#00D67E]">OB: ${Number(b.skorOb)}/100</span>` : ""}
                   </div>
                   <div class="flex items-center gap-2">
-                    <span class="text-[10px] text-slate-300">${b.sinyal}</span>
-                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${b.status === 'OK' ? 'bg-[#0D2B20] text-[#00D67E]' : 'bg-rose-500/15 text-rose-400'}">${b.status}</span>
+                    <span class="text-[10px] text-slate-300">${escapeHtmlAttr(b.sinyal)}</span>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${b.status === 'OK' ? 'bg-[#0D2B20] text-[#00D67E]' : 'bg-rose-500/15 text-rose-400'}">${escapeHtmlAttr(b.status)}</span>
                   </div>
                 </div>`).join("")}
             </div>`
@@ -2357,14 +2383,14 @@ function renderAdminMonitor() {
           <h3 class="text-sm font-bold text-white">Scalping, Investment & Berita</h3>
           <p class="text-[11px] text-slate-400">Heartbeat intraday, katalis multibagger, & kurasi berita</p>
         </div>
-        <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-elevated text-slate-200 border border-stroke">${scalpState.tanggal || "-"}</span>
+        <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-elevated text-slate-200 border border-stroke">${escapeHtmlAttr(scalpState.tanggal || "-")}</span>
       </div>
 
       <div class="space-y-2 text-xs font-mono">
         <div class="bg-canvas border border-stroke rounded-xl p-3 space-y-1.5">
           <div class="flex items-center justify-between">
             <span class="text-slate-400">Sesi & Heartbeat</span>
-            <strong class="text-white">${scalpState.session_label || "CLOSED"} (${scalpState.updated_wib || "-"})</strong>
+            <strong class="text-white">${escapeHtmlAttr(scalpState.session_label || "CLOSED")} (${escapeHtmlAttr(scalpState.updated_wib || "-")})</strong>
           </div>
           <div class="flex items-center justify-between text-[11px]">
             <span class="text-slate-400">Komposisi Sinyal</span>
@@ -2376,12 +2402,12 @@ function renderAdminMonitor() {
           </div>
           <div class="flex items-center justify-between text-[11px]">
             <span class="text-slate-400">Kandidat +50%</span>
-            <strong class="text-white">${invList.length} emiten (${invList.map(x => x.ticker).join(", ") || "-"})</strong>
+            <strong class="text-white">${invList.length} emiten (${escapeHtmlAttr(invList.map(x => x.ticker).join(", ") || "-")})</strong>
           </div>
           ${telScalp.scanned_total ? `
             <div class="flex items-center justify-between text-[11px]">
               <span class="text-slate-400">Corong Scan</span>
-              <strong class="text-white">${telScalp.scanned_total} dipindai → ${scalpList.length} lolos</strong>
+              <strong class="text-white">${Number(telScalp.scanned_total)} dipindai → ${scalpList.length} lolos</strong>
             </div>` : ""}
         </div>
 
@@ -2392,7 +2418,7 @@ function renderAdminMonitor() {
           </div>
           <div class="flex items-center justify-between text-[11px]">
             <span class="text-slate-400">Sync Berita</span>
-            <strong class="text-white">${newsSyncStr}</strong>
+            <strong class="text-white">${escapeHtmlAttr(newsSyncStr)}</strong>
           </div>
           <div class="text-[11px] pt-1 border-t border-stroke">
             <span class="text-slate-400 block">Sumber Aktif:</span>
@@ -2428,7 +2454,7 @@ function renderAdminMonitor() {
       <div class="bg-canvas border ${isErr ? 'border-rose-500/40' : 'border-amber-500/35'} rounded-2xl p-3.5 space-y-1.5">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <div class="flex items-center gap-2">
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${badgeLevel}">${err.level}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${badgeLevel}">${escapeHtmlAttr(err.level)}</span>
             <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono font-bold text-slate-200">${escapeHtmlAttr(err.modul)}</span>
           </div>
           <span class="text-[10px] font-mono text-slate-400">${escapeHtmlAttr(err.waktu_wib || "-")}</span>
@@ -2544,15 +2570,15 @@ function perbaruiTampilanBeritaDanMakro() {
           <span class="text-xs font-mono font-extrabold text-rose-400 uppercase tracking-wider">⚠ MACRO RISK GUARD — SINYAL DITAHAN</span>
           <span class="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300">RISK ${score}/10</span>
         </div>
-        <p class="text-sm font-bold text-white">${headlineUtama || appState.shock_headline}</p>
-        <p class="text-xs text-slate-300 leading-relaxed">${ringkasanMakro || appState.shock_reason}</p>
+        <p class="text-sm font-bold text-white">${escapeHtmlAttr(headlineUtama || appState.shock_headline)}</p>
+        <p class="text-xs text-slate-300 leading-relaxed">${escapeHtmlAttr(ringkasanMakro || appState.shock_reason)}</p>
       `;
     } else if (newsState.regime === "BULLISH_CATALYST") {
       banner.classList.remove("hidden");
       banner.className = "bg-surface border border-[#1B4B39] rounded-2xl p-4 space-y-1 animate-card";
       banner.innerHTML = `
         <span class="text-[11px] font-mono font-bold text-[#00D67E] uppercase">KATALIS MAKRO POSITIF</span>
-        <p class="text-xs font-semibold text-white">${headlineUtama}</p>
+        <p class="text-xs font-semibold text-white">${escapeHtmlAttr(headlineUtama)}</p>
       `;
     } else {
       banner.classList.add("hidden");
@@ -2597,7 +2623,7 @@ function perbaruiTampilanBeritaDanMakro() {
             ${mediaHeaderHtml}
             <div class="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-canvas/90 via-canvas/35 to-transparent"></div>
             <span class="absolute top-3 right-3 px-2.5 py-0.5 text-[10px] font-mono font-bold rounded-full border backdrop-blur-sm ${tagStyle}">
-              ${b.dampak || "NETRAL"}
+              ${escapeHtmlAttr(b.dampak || "NETRAL")}
             </span>
             <span class="absolute bottom-2.5 left-3.5 px-2.5 py-0.5 rounded-full bg-canvas/85 border border-stroke text-[10px] font-mono font-semibold text-slate-200">
               ${escapeHtmlAttr(sumberText)}
@@ -2698,11 +2724,21 @@ function normalizeHistoryItems() {
     });
   }
 
-  if (Array.isArray(scalpState.daftar_scalping) && scalpState.daftar_scalping.length > 0 && typeof getMergedLiveScalp === "function") {
+  if (Array.isArray(scalpState.daftar_scalping) && scalpState.daftar_scalping.length > 0) {
     const tglScalp = scalpState.tanggal && scalpState.tanggal !== "-" ? scalpState.tanggal : getWIBDateStr();
     const jamScalp = scalpState.updated_wib && scalpState.updated_wib !== "-" ? scalpState.updated_wib : formatWaktuWIB(new Date().toISOString());
     scalpState.daftar_scalping.forEach(s => {
-      const merged = getMergedLiveScalp(s);
+      const merged = typeof getMergedLiveScalp === "function"
+        ? getMergedLiveScalp(s)
+        : getMergedLiveSignal({
+            ...s,
+            strategyType: "SCALPING",
+            harga_close: s.harga_sekarang,
+            harga_live: s.harga_sekarang,
+            max_beli_pagi: s.area_beli_max || s.harga_sekarang,
+            target_tp: s.target_tp1 || s.target_tp,
+            cut_loss: s.cut_loss
+          }, "SCALPING");
       const liveHit = merged.status_live_tpsl === "HIT TP" ? "KENA TP" : merged.status_live_tpsl === "HIT SL" ? "KENA SL" : "";
       if (liveHit || merged.hasil) {
         const payload = {
@@ -2713,7 +2749,7 @@ function normalizeHistoryItems() {
           jam_call: merged.jam_call || jamScalp,
           harga_entry: merged.area_beli_max || merged.harga_sekarang,
           max_beli_pagi: merged.area_beli_max,
-          target_tp: merged.target_tp1,
+          target_tp: merged.target_tp1 || merged.target_tp,
           cut_loss: merged.cut_loss,
           hasil: merged.hasil || liveHit,
           harga_exit: merged.harga_exit || merged.harga_sekarang,
@@ -2827,16 +2863,16 @@ function renderHistory() {
             </div>
             <div>
               <div class="flex items-center gap-2 flex-wrap">
-                <h3 class="text-base font-extrabold font-mono text-white">${item.ticker}</h3>
-                <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-300">${item.strategi}</span>
+                <h3 class="text-base font-extrabold font-mono text-white">${escapeHtmlAttr(item.ticker)}</h3>
+                <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-[10px] font-mono text-slate-300">${escapeHtmlAttr(item.strategi)}</span>
               </div>
               <p class="text-[11px] font-mono text-slate-400 mt-0.5">
-                Call: <strong class="text-white">${item.tanggal_call}</strong> • ${item.jam_call}
+                Call: <strong class="text-white">${escapeHtmlAttr(item.tanggal_call)}</strong> • ${escapeHtmlAttr(item.jam_call)}
               </p>
             </div>
           </div>
           <span class="px-2.5 py-1 text-[10px] font-mono font-bold rounded-full border shrink-0 ${badgeClass}">
-            ${item.status_label}
+            ${escapeHtmlAttr(item.status_label)}
           </span>
         </div>
 
@@ -2863,7 +2899,7 @@ function renderHistory() {
         ` : ""}
 
         <p class="text-xs text-slate-300 leading-relaxed bg-canvas px-3 py-2.5 rounded-xl border border-stroke">
-          ${item.alasan}
+          ${escapeHtmlAttr(item.alasan)}
         </p>
       </article>`;
   }).join("");
@@ -2903,6 +2939,12 @@ function gantiMenu(tab) {
       }
     }
   });
+  if (tab === "sinyal") {
+    if (typeof renderKartu === "function") renderKartu(true);
+  }
+  if (tab === "scalping") {
+    if (typeof renderScalping === "function") renderScalping(true);
+  }
   if (tab === "investment") {
     if (typeof renderInvestment === "function") renderInvestment(true);
     sinkronkanLiveMarketClient(true);
@@ -2948,6 +2990,19 @@ window.addEventListener("DOMContentLoaded", () => {
     }, { passive: true });
   });
 
+  window.addEventListener("error", (e) => {
+    if (e && e.message && !String(e.message).includes("Script error")) {
+      catatClientError("RUNTIME", e.message, `${e.filename || ""}:${e.lineno || 0}`);
+    }
+  });
+
+  window.addEventListener("unhandledrejection", (e) => {
+    const reason = e?.reason?.message || String(e?.reason || "");
+    if (reason && !reason.includes("auth/popup-closed-by-user")) {
+      catatClientError("PROMISE", "Unhandled Promise Rejection", reason);
+    }
+  });
+
   updateClockWIB();
   setInterval(() => {
     updateClockWIB();
@@ -2959,9 +3014,3 @@ window.addEventListener("DOMContentLoaded", () => {
   initPWAManager();
   initFirebaseApp();
 });
-'''
-
-with open("app.js", "w", encoding="utf-8") as f:
-    f.write(app_js)
-
-print("Updated app.js successfully.")
