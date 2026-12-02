@@ -6,10 +6,37 @@
   <meta name="theme-color" content="#080D0B" />
   <title>call you — STAR GROUP</title>
 
+  <!-- Critical Inline Fallback CSS (Prevents White Flash & Guarantees .hidden Priority in Offline/PWA Mode) -->
+  <style>
+    html, body {
+      background-color: #080D0B;
+      color: #F8FAFC;
+      margin: 0;
+      padding: 0;
+    }
+    .hidden {
+      display: none !important;
+    }
+  </style>
+
   <!-- PWA Manifest, Favicon & Mobile Web App Meta -->
   <link rel="manifest" href="./manifest.json" />
   <script>
     window.__deferredInstallPrompt = null;
+    window.__scriptLoadErrors = [];
+    window.__bootRuntimeErrors = [];
+
+    window.addEventListener('error', function (e) {
+      if (e && e.message) {
+        window.__bootRuntimeErrors.push(e.message);
+      }
+    });
+
+    window.addEventListener('unhandledrejection', function (e) {
+      var msg = (e && e.reason && (e.reason.message || String(e.reason))) || 'Unhandled Promise Rejection';
+      window.__bootRuntimeErrors.push(msg);
+    });
+
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
       window.__deferredInstallPrompt = e;
@@ -19,6 +46,7 @@
       var directBox = document.getElementById('modal-direct-install-box');
       if (directBox) directBox.classList.remove('hidden');
     });
+
     window.addEventListener('appinstalled', function () {
       window.__deferredInstallPrompt = null;
       try {
@@ -42,43 +70,45 @@
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
 
   <!-- Tailwind CSS & Custom Stylesheet -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.tailwindcss.com" onerror="window.__scriptLoadErrors.push('tailwindcss')"></script>
   <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            brand: ['"Playfair Display"', 'Georgia', 'serif'],
-            sans: ['"Plus Jakarta Sans"', 'sans-serif'],
-            mono: ['"JetBrains Mono"', 'monospace'],
-          },
-          colors: {
-            canvas: '#080D0B',
-            surface: '#101815',
-            elevated: '#16221E',
-            stroke: '#1F302A',
-            mint: '#00D67E',
+    if (window.tailwind) {
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              brand: ['"Playfair Display"', 'Georgia', 'serif'],
+              sans: ['"Plus Jakarta Sans"', 'sans-serif'],
+              mono: ['"JetBrains Mono"', 'monospace'],
+            },
+            colors: {
+              canvas: '#080D0B',
+              surface: '#101815',
+              elevated: '#16221E',
+              stroke: '#1F302A',
+              mint: '#00D67E',
+            }
           }
         }
-      }
+      };
     }
   </script>
   <link rel="stylesheet" href="./style.css?v=20261203" />
 
   <!-- Firebase Compat SDK (Auth + Realtime Database) -->
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" onerror="window.__scriptLoadErrors.push('firebase-app')"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" onerror="window.__scriptLoadErrors.push('firebase-auth')"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js" onerror="window.__scriptLoadErrors.push('firebase-database')"></script>
 
   <!-- TradingView Lightweight Charts (Visual Garis Entry, TP & SL) -->
-  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js" onerror="window.__scriptLoadErrors.push('lightweight-charts')"></script>
 </head>
 <body class="min-h-screen flex flex-col antialiased selection:bg-[#00D67E]/30 selection:text-white font-sans">
 
   <!-- Toast Notification -->
   <div id="toast-box" class="fixed bottom-20 md:bottom-6 right-4 left-4 sm:left-auto sm:w-80 z-50 pointer-events-none space-y-2"></div>
 
-  <!-- SCREEN 0: INITIAL BOOT LOADER -->
+  <!-- SCREEN 0: INITIAL BOOT LOADER (With Anti-Stuck Failsafe Controls) -->
   <section id="boot-loader" class="min-h-screen flex flex-col items-center justify-center p-4 gap-4">
     <div class="h-16 w-16 rounded-2xl bg-[#0D2B20] border border-[#1D4E3B] overflow-hidden flex items-center justify-center shadow-lg animate-pulse">
       <img src="./Gemini_Generated_Image_dbfrdndbfrdndbfr.jpeg"
@@ -86,12 +116,23 @@
            alt="call you — STAR GROUP"
            class="h-full w-full object-cover" />
     </div>
-    <div class="text-center space-y-1">
+    <div class="text-center space-y-1 max-w-sm">
       <div class="inline-flex items-center gap-2 justify-center">
         <span class="font-brand text-2xl font-bold text-white tracking-tight">call you</span>
         <span class="text-[9px] leading-[1.1] tracking-[0.18em] text-slate-400 uppercase font-semibold text-left">STAR<br/>GROUP</span>
       </div>
-      <p class="text-xs text-slate-400">Memverifikasi sesi terminal...</p>
+      <p id="boot-status-text" class="text-xs text-slate-400">Memverifikasi sesi terminal...</p>
+      <p id="boot-error-detail" class="hidden text-[11px] font-mono text-amber-300 bg-[#101815] border border-[#1F302A] rounded-xl px-3 py-2 mt-2 break-words"></p>
+    </div>
+
+    <!-- Recovery Controls (Auto-revealed if boot exceeds 3.5s) -->
+    <div id="boot-recovery-box" class="hidden flex flex-col sm:flex-row items-center gap-2 mt-2">
+      <button type="button" onclick="paksaBukaAuthGate()" class="bg-[#00D67E] hover:bg-[#00E889] text-[#05140E] text-xs font-extrabold px-4 py-2.5 rounded-full transition active:scale-95">
+        Buka Halaman Login
+      </button>
+      <button type="button" onclick="resetCacheDanReload()" class="bg-[#101815] hover:bg-[#16221E] border border-[#1F302A] text-slate-200 text-xs font-semibold px-4 py-2.5 rounded-full transition active:scale-95">
+        Reset Cache & Muat Ulang
+      </button>
     </div>
   </section>
 
@@ -1015,10 +1056,110 @@
   </div>
 
   <!-- Application Scripts (Core & Separated Modules) -->
-  <script src="./app.js?v=20261203"></script>
-  <script src="./bpjs.js?v=20261203"></script>
-  <script src="./scalping.js?v=20261203"></script>
-  <script src="./investment.js?v=20261203"></script>
+  <script src="./app.js?v=20261203" onerror="window.__scriptLoadErrors.push('app.js')"></script>
+  <script src="./bpjs.js?v=20261203" onerror="window.__scriptLoadErrors.push('bpjs.js')"></script>
+  <script src="./scalping.js?v=20261203" onerror="window.__scriptLoadErrors.push('scalping.js')"></script>
+  <script src="./investment.js?v=20261203" onerror="window.__scriptLoadErrors.push('investment.js')"></script>
+
+  <!-- Boot Watchdog & Anti-Stuck Recovery Layer (Web & PWA) -->
+  <script>
+    (function () {
+      var bootLoaderEl = document.getElementById('boot-loader');
+      var authGateEl = document.getElementById('auth-gate');
+      var mainAppEl = document.getElementById('main-app');
+      var statusTextEl = document.getElementById('boot-status-text');
+      var errorDetailEl = document.getElementById('boot-error-detail');
+      var recoveryBoxEl = document.getElementById('boot-recovery-box');
+
+      function isBootStillVisible() {
+        if (!bootLoaderEl) return false;
+        var loaderHidden = bootLoaderEl.classList.contains('hidden');
+        var authVisible = authGateEl && !authGateEl.classList.contains('hidden');
+        var mainVisible = mainAppEl && !mainAppEl.classList.contains('hidden');
+        return !loaderHidden && !authVisible && !mainVisible;
+      }
+
+      function renderBootDiagnostics() {
+        if (!errorDetailEl) return;
+        var notes = [];
+        if (typeof firebase === 'undefined') {
+          notes.push('Firebase SDK belum termuat (cek koneksi internet).');
+        }
+        if (window.__scriptLoadErrors && window.__scriptLoadErrors.length > 0) {
+          notes.push('Gagal memuat modul: ' + window.__scriptLoadErrors.join(', '));
+        }
+        if (window.__bootRuntimeErrors && window.__bootRuntimeErrors.length > 0) {
+          notes.push('Error: ' + window.__bootRuntimeErrors[0]);
+        }
+        if (notes.length > 0) {
+          errorDetailEl.textContent = notes.join(' | ');
+          errorDetailEl.classList.remove('hidden');
+        }
+      }
+
+      window.paksaBukaAuthGate = function () {
+        if (bootLoaderEl) bootLoaderEl.classList.add('hidden');
+        if (mainAppEl) mainAppEl.classList.add('hidden');
+        if (authGateEl) authGateEl.classList.remove('hidden');
+        var loginState = document.getElementById('auth-state-login');
+        if (loginState) loginState.classList.remove('hidden');
+      };
+
+      window.resetCacheDanReload = async function () {
+        try {
+          if (statusTextEl) statusTextEl.textContent = 'Membersihkan cache PWA...';
+          if ('serviceWorker' in navigator) {
+            var regs = await navigator.serviceWorker.getRegistrations();
+            for (var i = 0; i < regs.length; i++) {
+              await regs[i].unregister();
+            }
+          }
+          if ('caches' in window) {
+            var keys = await caches.keys();
+            for (var j = 0; j < keys.length; j++) {
+              await caches.delete(keys[j]);
+            }
+          }
+        } catch (err) {
+          console.warn('Reset cache PWA:', err);
+        }
+        var cleanUrl = window.location.pathname + '?v=' + Date.now();
+        window.location.replace(cleanUrl);
+      };
+
+      // Stage 1 (3.5s): Tampilkan tombol recovery jika verifikasi sesi lambat
+      setTimeout(function () {
+        if (!isBootStillVisible()) return;
+        if (statusTextEl) {
+          statusTextEl.textContent = 'Koneksi verifikasi membutuhkan waktu lebih lama...';
+        }
+        renderBootDiagnostics();
+        if (recoveryBoxEl) recoveryBoxEl.classList.remove('hidden');
+      }, 3500);
+
+      // Stage 2 (6.5s): Failsafe otomatis agar Web/PWA tidak pernah stak permanen di layar loading
+      setTimeout(function () {
+        if (!isBootStillVisible()) return;
+        renderBootDiagnostics();
+        // Jika belum ada sesi aktif atau SDK/RTDB timeout, arahkan otomatis ke layar Login
+        var hasCurrentUser = false;
+        try {
+          if (typeof firebase !== 'undefined' && firebase.apps && firebase.apps.length > 0) {
+            hasCurrentUser = !!firebase.auth().currentUser;
+          }
+        } catch (_) {}
+
+        if (!hasCurrentUser) {
+          window.paksaBukaAuthGate();
+          if (typeof tampilkanToast === 'function') {
+            tampilkanToast('Sesi diverifikasi ulang. Silakan masuk dengan akun Google.', 'info');
+          }
+        } else if (statusTextEl) {
+          statusTextEl.textContent = 'Menunggu respons database izin akses...';
+        }
+      }, 6500);
+    })();
+  </script>
 
   <!-- Direct 1-Click PWA Install Override -->
   <script>
@@ -1077,10 +1218,12 @@
     window.triggerInstallPWA = window.jalankanNativePrompt;
   </script>
 
-  <!-- PWA Service Worker Auto-Update Handler -->
+  <!-- PWA Service Worker Auto-Update Handler (Safe Against First-Load Reload Loop) -->
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
+        const hadController = !!navigator.serviceWorker.controller;
+
         navigator.serviceWorker.register('./sw.js').then((reg) => {
           reg.update().catch(() => {});
 
@@ -1109,7 +1252,7 @@
 
         let refreshing = false;
         navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (refreshing) return;
+          if (!hadController || refreshing) return;
           refreshing = true;
           window.location.reload();
         });
