@@ -1,8 +1,3 @@
-
-
-
-Ikon JS
-app
 /* =========================================================
    call you — STAR GROUP | Core Application & Shared Engine (app.js)
    Auth, Firebase RTDB Listeners, IDX Helpers, Order Book BPJS Parser,
