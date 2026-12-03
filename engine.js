@@ -1,7 +1,7 @@
 (async () => {
-  const DB = "https://signalsaham-9826a-default-rtdb.asia-southeast1.firebasedatabase.app";
-  const IA = "ia_live_" + "23UjBBj4A-L4YF1Iihbln-AJ";
-  const GR = "gsk_" + "WTfreY9SawK1JkdHWJm4WGdyb3FYfx49Jck1WFb0DGLjT26KwLbq";
+  const DB = (process.env.FIREBASE_DB_URL || "https://signalsaham-9826a-default-rtdb.asia-southeast1.firebasedatabase.app").replace(/\/+$/, "");
+  const IA = process.env.INDEXALPHA_API_KEY || ("ia_live_" + "23UjBBj4A-L4YF1Iihbln-AJ");
+  const GR = process.env.GROQ_API_KEY || ("gsk_" + "WTfreY9SawK1JkdHWJm4WGdyb3FYfx49Jck1WFb0DGLjT26KwLbq");
 
   const BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -105,6 +105,21 @@
 
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+  // Helper batching agar tidak terkena rate-limit saat fetch banyak URL sekaligus
+  async function mapWithConcurrency(items, limit, fn) {
+    const results = new Array(items.length);
+    let cursor = 0;
+    async function worker() {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        results[idx] = await fn(items[idx], idx);
+      }
+    }
+    const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker());
+    await Promise.all(workers);
+    return results;
+  }
+
   async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -115,29 +130,46 @@
     }
   }
 
-  function getWIB(dateObj = new Date()) {
-    return new Date(dateObj.toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+  // Perhitungan waktu WIB deterministik (UTC + 7 jam, bebas perbedaan locale OS server)
+  const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+  const BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+
+  function getWIBParts(dateObj = new Date()) {
+    const d = new Date(dateObj.getTime() + WIB_OFFSET_MS);
+    return {
+      year: d.getUTCFullYear(),
+      month: d.getUTCMonth() + 1,
+      day: d.getUTCDate(),
+      hour: d.getUTCHours(),
+      minute: d.getUTCMinutes(),
+      second: d.getUTCSeconds(),
+      dayOfWeek: d.getUTCDay(), // 0 = Minggu ... 6 = Sabtu
+      shiftedDate: d
+    };
   }
 
   function getWIBDateStr(dateObj = new Date()) {
-    return dateObj.toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }); // YYYY-MM-DD
+    const p = getWIBParts(dateObj);
+    return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
   }
 
   function formatShiftedWIBDateStr(shiftedWibDate) {
-    const y = shiftedWibDate.getFullYear();
-    const m = String(shiftedWibDate.getMonth() + 1).padStart(2, "0");
-    const d = String(shiftedWibDate.getDate()).padStart(2, "0");
+    const y = shiftedWibDate.getUTCFullYear();
+    const m = String(shiftedWibDate.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(shiftedWibDate.getUTCDate()).padStart(2, "0");
     return `${y}-${m}-${d}`;
   }
 
   function formatWaktuLogWIB(dateObj = new Date()) {
-    const tgl = dateObj.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", day: "2-digit", month: "short" });
-    const jam = dateObj.toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
+    const p = getWIBParts(dateObj);
+    const tgl = `${String(p.day).padStart(2, "0")} ${BULAN_ID[p.month - 1]}`;
+    const jam = `${String(p.hour).padStart(2, "0")}.${String(p.minute).padStart(2, "0")}`;
     return `${tgl}, ${jam} WIB`;
   }
 
   function formatJamWIB(dateObj = new Date()) {
-    return dateObj.toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" }) + " WIB";
+    const p = getWIBParts(dateObj);
+    return `${String(p.hour).padStart(2, "0")}.${String(p.minute).padStart(2, "0")} WIB`;
   }
 
   async function fbWrite(path, method, data) {
@@ -227,10 +259,10 @@
       .slice(-24)
       .map(v => Math.round(v));
 
-    const wibNow = getWIB();
+    const wibNow = getWIBParts();
     const todayWIB = getWIBDateStr();
-    const isWeekday = wibNow.getDay() >= 1 && wibNow.getDay() <= 5;
-    const isAfterOpen = isWeekday && wibNow.getHours() >= 9;
+    const isWeekday = wibNow.dayOfWeek >= 1 && wibNow.dayOfWeek <= 5;
+    const isAfterOpen = isWeekday && wibNow.hour >= 9;
 
     const i0 = intraRes?.chart?.result?.[0];
     const iMeta = i0?.meta || {};
@@ -246,7 +278,8 @@
     let lowToday = 0;
 
     for (let idx = 0; idx < iTimestamps.length; idx++) {
-      const tsDate = getWIBDateStr(new Date(iTimestamps[idx] * 1000));
+      const candleDateObj = new Date(iTimestamps[idx] * 1000);
+      const tsDate = getWIBDateStr(candleDateObj);
       if (tsDate !== todayWIB) continue;
 
       const cClose = Number(iCloses[idx] || 0);
@@ -261,11 +294,8 @@
       if (cLow > 0 && (lowToday === 0 || cLow < lowToday)) lowToday = Math.round(cLow);
 
       if (cClose > 0) {
-        const jamStr = new Date(iTimestamps[idx] * 1000).toLocaleTimeString("id-ID", {
-          timeZone: "Asia/Jakarta",
-          hour: "2-digit",
-          minute: "2-digit"
-        });
+        const pTime = getWIBParts(candleDateObj);
+        const jamStr = `${String(pTime.hour).padStart(2, "0")}.${String(pTime.minute).padStart(2, "0")}`;
         todayIntraday.push({
           time: jamStr,
           ts: iTimestamps[idx],
@@ -322,10 +352,10 @@
 
   function evaluateGapAndLiveStatus(sig, liveInfo) {
     const closePrev = Number(sig.harga_close || 0);
-    const maxEntry = Number(sig.max_beli_pagi || closePrev);
-    const tp = Number(sig.target_tp || 0);
-    const sl = Number(sig.cut_loss || 0);
-    const openPx = Number(liveInfo?.harga_open || 0);
+    const maxEntry = Number(sig.max_beli_pagi || sig.entry || closePrev);
+    const tp = Number(sig.target_tp || sig.tp || 0);
+    const sl = Number(sig.cut_loss || sig.sl || 0);
+    const openPx = Number(liveInfo?.harga_open || sig.harga_open || 0);
     const livePx = Number(liveInfo?.harga_live || closePrev);
     const highPx = Number(liveInfo?.high_today || livePx);
     const lowPx = Number(liveInfo?.low_today || livePx);
@@ -338,11 +368,15 @@
       statusGap = openPx <= maxEntry ? "LAYAK BELI" : "LEWATI GAP";
     }
 
+    // Kunci permanen status HIT TP / HIT SL jika sudah pernah tercapai pada sesi hari ini
+    const prevStatus = String(sig.status_live_tpsl || "").toUpperCase();
     let statusLiveTpsl = "MENUNGGU SESI";
-    if (openPx > 0) {
+    if (prevStatus === "HIT TP" || prevStatus === "HIT SL") {
+      statusLiveTpsl = prevStatus;
+    } else if (openPx > 0 || livePx > 0) {
       if (tp > 0 && highPx >= tp) statusLiveTpsl = "HIT TP";
       else if (sl > 0 && lowPx > 0 && lowPx <= sl) statusLiveTpsl = "HIT SL";
-      else statusLiveTpsl = "LIVE MARKET";
+      else if (openPx > 0) statusLiveTpsl = "LIVE MARKET";
     }
 
     return {
@@ -358,26 +392,25 @@
     };
   }
 
-  // Update cepat Harga Open 09:00 WIB & Chart Intraday Real-Time tanpa memakan kuota AI/IA
+  // Update cepat Harga Open 09:00 WIB & Chart Intraday Real-Time untuk BPJS, Investment, & Scalping (Anti-CORS Browser)
   async function refreshIntradayLivePrices() {
     try {
-      const [bpjsObj, invObj] = await Promise.all([
+      const [bpjsObj, invObj, scalpObj] = await Promise.all([
         fetchWithTimeout(`${DB}/bpjs_signals.json`, {}, 10000).then(r => r.json()).catch(() => null),
-        fetchWithTimeout(`${DB}/investment_signals.json`, {}, 10000).then(r => r.json()).catch(() => null)
+        fetchWithTimeout(`${DB}/investment_signals.json`, {}, 10000).then(r => r.json()).catch(() => null),
+        fetchWithTimeout(`${DB}/scalping_signals.json`, {}, 10000).then(r => r.json()).catch(() => null)
       ]);
 
       let updatedCount = 0;
 
       if (bpjsObj && Array.isArray(bpjsObj.daftar_sinyal) && bpjsObj.daftar_sinyal.length > 0) {
-        const updatedSignals = await Promise.all(
-          bpjsObj.daftar_sinyal.map(async (sig) => {
-            if (!sig || !sig.ticker) return sig;
-            const liveInfo = await fetchLiveStockData(sig.ticker, Number(sig.harga_close || 0));
-            const patch = evaluateGapAndLiveStatus(sig, liveInfo);
-            updatedCount++;
-            return { ...sig, ...patch };
-          })
-        );
+        const updatedSignals = await mapWithConcurrency(bpjsObj.daftar_sinyal, 3, async (sig) => {
+          if (!sig || !sig.ticker) return sig;
+          const liveInfo = await fetchLiveStockData(sig.ticker, Number(sig.harga_close || 0));
+          const patch = evaluateGapAndLiveStatus(sig, liveInfo);
+          updatedCount++;
+          return { ...sig, ...patch };
+        });
 
         await fbWrite("bpjs_signals", "PATCH", {
           daftar_sinyal: updatedSignals,
@@ -386,21 +419,19 @@
       }
 
       if (invObj && Array.isArray(invObj.daftar_investment) && invObj.daftar_investment.length > 0) {
-        const updatedInv = await Promise.all(
-          invObj.daftar_investment.map(async (inv) => {
-            if (!inv || !inv.ticker) return inv;
-            const liveInfo = await fetchLiveStockData(inv.ticker, Number(inv.harga_close || 0));
-            return {
-              ...inv,
-              harga_open: liveInfo.harga_open,
-              harga_live: liveInfo.harga_live,
-              persen_live: liveInfo.persen_live,
-              live_updated_wib: liveInfo.live_updated_wib,
-              ...(liveInfo.riwayat_harga ? { riwayat_harga: liveInfo.riwayat_harga } : {}),
-              ...(Array.isArray(liveInfo.intraday_series) ? { intraday_series: liveInfo.intraday_series } : {})
-            };
-          })
-        );
+        const updatedInv = await mapWithConcurrency(invObj.daftar_investment, 3, async (inv) => {
+          if (!inv || !inv.ticker) return inv;
+          const liveInfo = await fetchLiveStockData(inv.ticker, Number(inv.harga_close || 0));
+          return {
+            ...inv,
+            harga_open: liveInfo.harga_open || inv.harga_open || null,
+            harga_live: liveInfo.harga_live,
+            persen_live: liveInfo.persen_live,
+            live_updated_wib: liveInfo.live_updated_wib,
+            ...(liveInfo.riwayat_harga ? { riwayat_harga: liveInfo.riwayat_harga } : {}),
+            ...(Array.isArray(liveInfo.intraday_series) ? { intraday_series: liveInfo.intraday_series } : {})
+          };
+        });
 
         await fbWrite("investment_signals", "PATCH", {
           daftar_investment: updatedInv,
@@ -408,7 +439,40 @@
         });
       }
 
-      console.log(`Live intraday & Open 09:00 WIB diperbarui untuk ${updatedCount} sinyal BPJS.`);
+      // Sinkronkan juga harga intraday scalping_signals ke Firebase agar browser tidak kena blokir CORS Yahoo Finance
+      if (scalpObj) {
+        const scalpKey = Array.isArray(scalpObj)
+          ? null
+          : Array.isArray(scalpObj.daftar_scalping)
+          ? "daftar_scalping"
+          : Array.isArray(scalpObj.daftar_sinyal)
+          ? "daftar_sinyal"
+          : Array.isArray(scalpObj.signals)
+          ? "signals"
+          : null;
+
+        const scalpList = Array.isArray(scalpObj) ? scalpObj : (scalpKey ? scalpObj[scalpKey] : null);
+
+        if (Array.isArray(scalpList) && scalpList.length > 0) {
+          const updatedScalp = await mapWithConcurrency(scalpList, 3, async (sc) => {
+            if (!sc || !sc.ticker) return sc;
+            const liveInfo = await fetchLiveStockData(sc.ticker, Number(sc.harga_close || sc.close || 0));
+            const patch = evaluateGapAndLiveStatus(sc, liveInfo);
+            return { ...sc, ...patch };
+          });
+
+          if (Array.isArray(scalpObj)) {
+            await fbWrite("scalping_signals", "PUT", updatedScalp);
+          } else {
+            await fbWrite("scalping_signals", "PATCH", {
+              [scalpKey]: updatedScalp,
+              live_price_updated_at: new Date().toISOString()
+            });
+          }
+        }
+      }
+
+      console.log(`Live intraday & Open 09:00 WIB diperbarui untuk ${updatedCount} sinyal BPJS + Investment/Scalping.`);
     } catch (e) {
       console.warn("Refresh intraday gagal:", e.message);
       await logSystemError("WARNING", "LIVE_CHART", "Gagal memperbarui harga Open & chart intraday", e.message);
@@ -416,10 +480,10 @@
   }
 
   try {
-    const wibNow = getWIB();
+    const wibNow = getWIBParts();
     const todayStr = getWIBDateStr();
-    const hariIni = wibNow.getDay();
-    const wibHour = wibNow.getHours();
+    const hariIni = wibNow.dayOfWeek;
+    const wibHour = wibNow.hour;
     const isWeekday = hariIni >= 1 && hariIni <= 5;
     const isMarketHours = isWeekday && wibHour >= 9 && wibHour <= 16;
     const inputMode = (process.env.INPUT_MODE || "auto").trim();
@@ -436,14 +500,15 @@
     }
 
     function getTglBursa(mundur = 0) {
-      const wib = getWIB();
-      const hari = wib.getDay();
-      if (hari === 6) wib.setDate(wib.getDate() - 1);
-      else if (hari === 0) wib.setDate(wib.getDate() - 2);
-      else if (wib.getHours() < 18) wib.setDate(wib.getDate() - (hari === 1 ? 3 : 1));
+      const p = getWIBParts();
+      const wib = p.shiftedDate;
+      const hari = wib.getUTCDay();
+      if (hari === 6) wib.setUTCDate(wib.getUTCDate() - 1);
+      else if (hari === 0) wib.setUTCDate(wib.getUTCDate() - 2);
+      else if (wib.getUTCHours() < 18) wib.setUTCDate(wib.getUTCDate() - (hari === 1 ? 3 : 1));
       if (mundur > 0) {
-        wib.setDate(wib.getDate() - mundur);
-        while (wib.getDay() === 0 || wib.getDay() === 6) wib.setDate(wib.getDate() - 1);
+        wib.setUTCDate(wib.getUTCDate() - mundur);
+        while (wib.getUTCDay() === 0 || wib.getUTCDay() === 6) wib.setUTCDate(wib.getUTCDate() - 1);
       }
       return formatShiftedWIBDateStr(wib);
     }
@@ -514,8 +579,9 @@
       if (!pubDate) return "Hari Ini";
       const d = new Date(pubDate);
       if (isNaN(d.getTime())) return pubDate.slice(0, 22);
-      const jam = d.toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
-      const tgl = d.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", day: "2-digit", month: "short", year: "numeric" });
+      const p = getWIBParts(d);
+      const jam = `${String(p.hour).padStart(2, "0")}.${String(p.minute).padStart(2, "0")}`;
+      const tgl = `${String(p.day).padStart(2, "0")} ${BULAN_ID[p.month - 1]} ${p.year}`;
       return `${jam} ${tgl}`;
     }
 
@@ -630,21 +696,40 @@
       };
     }
 
-    const metaOld = (await fetchWithTimeout(`${DB}/bpjs_meta.json`, {}, 10000).then(r => r.json()).catch(() => ({}))) || {};
-    const newsOld = (await fetchWithTimeout(`${DB}/bpjs_news.json`, {}, 10000).then(r => r.json()).catch(() => ({}))) || {};
+    const [metaOldRaw, newsOldRaw, bpjsOldRaw, invOldRaw] = await Promise.all([
+      fetchWithTimeout(`${DB}/bpjs_meta.json`, {}, 10000).then(r => r.json()).catch(() => ({})),
+      fetchWithTimeout(`${DB}/bpjs_news.json`, {}, 10000).then(r => r.json()).catch(() => ({})),
+      fetchWithTimeout(`${DB}/bpjs_signals.json`, {}, 10000).then(r => r.json()).catch(() => ({})),
+      fetchWithTimeout(`${DB}/investment_signals.json`, {}, 10000).then(r => r.json()).catch(() => ({}))
+    ]);
+
+    const metaOld = metaOldRaw || {};
+    const newsOld = newsOldRaw || {};
+    const bpjsOld = bpjsOldRaw || {};
+    const invOld = invOldRaw || {};
     const targetEod = getTglBursa(0);
 
     let groqCallsToday = metaOld.quota_date === todayStr ? (metaOld.groq_calls_today || 0) : 0;
     let iaUsedToday = metaOld.quota_date === todayStr ? (metaOld.ia_used_today || 0) : 0;
 
-    const sudahScanEodIni = metaOld.last_ia_eod === targetEod && iaUsedToday > 0;
+    // Kunci EOD berdasarkan last_ia_eod & ketersediaan data tersimpan (tidak hilang saat iaUsedToday reset tengah malam)
+    const hasLockedBpjsForEod =
+      bpjsOld.tanggal_bursa === targetEod &&
+      Array.isArray(bpjsOld.daftar_sinyal) &&
+      bpjsOld.daftar_sinyal.length > 0;
+    const hasLockedInvForEod =
+      invOld.tanggal_bursa === targetEod &&
+      Array.isArray(invOld.daftar_investment) &&
+      invOld.daftar_investment.length > 0;
+
+    const sudahScanEodIni = metaOld.last_ia_eod === targetEod && (hasLockedBpjsForEod || hasLockedInvForEod);
 
     const isMorningWindow = isWeekday && wibHour >= 7 && wibHour <= 10;
     const isFullRun =
       (isManualRun && (inputMode === "full" || inputMode === "investment")) ||
       (!sudahScanEodIni && (inputMode === "full" || inputMode === "investment" || (isMorningWindow && inputMode === "auto")));
 
-    console.log(`Target EOD: ${targetEod} | SudahScanEodIni: ${sudahScanEodIni} | isFullRun: ${isFullRun}`);
+    console.log(`Target EOD: ${targetEod} | LockedBPJS: ${hasLockedBpjsForEod} | LockedINV: ${hasLockedInvForEod} | isFullRun: ${isFullRun}`);
 
     // 1. TARIK DATA MAKRO GLOBAL & KURS
     const macroSymbols = [
@@ -730,62 +815,60 @@
     const rssSourceTelemetry = [];
     const failedRssFeeds = [];
 
-    await Promise.all(
-      rssUrls.map(async (feed) => {
-        try {
-          const resp = await fetchWithTimeout(feed.url, { headers: BROWSER_HEADERS }, 10000);
-          if (!resp.ok) {
-            console.warn(`RSS ${feed.sumber} dilewati (HTTP ${resp.status})`);
-            failedRssFeeds.push(`${feed.sumber} (HTTP ${resp.status})`);
-            return;
-          }
-          const xml = await resp.text();
-          const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
-          let validCount = 0;
-
-          for (const item of items.slice(0, 6)) {
-            const rawTitle = item.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "";
-            const rawLink = item.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "";
-            const pubDate = (item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || "").trim();
-            const sourceTag = decodeHtmlEntities(
-              item.match(/<News:Source[^>]*>([\s\S]*?)<\/News:Source>/i)?.[1] ||
-              item.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] ||
-              ""
-            );
-            const rssImage = extractRssImage(item);
-            const descText = extractRssDescription(item);
-
-            let title = decodeHtmlEntities(rawTitle.replace(/<[^>]+>/g, ""));
-            if (sourceTag && title.endsWith(` - ${sourceTag}`)) {
-              title = title.slice(0, -(` - ${sourceTag}`.length)).trim();
-            }
-
-            const link = cleanRedirectLink(rawLink);
-            if (title && link && link.startsWith("http")) {
-              validCount++;
-              const insiderInfo = detectInsiderMention(title, descText);
-              rawNews.push({
-                title,
-                link,
-                pubDate,
-                waktu: formatPubDateWIB(pubDate),
-                sumber: sourceTag || feed.sumber,
-                image: rssImage,
-                desc: descText,
-                isCorporateCatalyst: isCorporateCatalystNews(title, descText) || insiderInfo.hasMatch,
-                insiderInfo
-              });
-            }
-          }
-          if (validCount > 0) {
-            rssSourceTelemetry.push({ name: feed.sumber, count: validCount });
-          }
-        } catch (e) {
-          console.warn(`RSS ${feed.sumber} gagal:`, e.message);
-          failedRssFeeds.push(`${feed.sumber} (${e.message})`);
+    await mapWithConcurrency(rssUrls, 4, async (feed) => {
+      try {
+        const resp = await fetchWithTimeout(feed.url, { headers: BROWSER_HEADERS }, 10000);
+        if (!resp.ok) {
+          console.warn(`RSS ${feed.sumber} dilewati (HTTP ${resp.status})`);
+          failedRssFeeds.push(`${feed.sumber} (HTTP ${resp.status})`);
+          return;
         }
-      })
-    );
+        const xml = await resp.text();
+        const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+        let validCount = 0;
+
+        for (const item of items.slice(0, 6)) {
+          const rawTitle = item.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "";
+          const rawLink = item.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "";
+          const pubDate = (item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || "").trim();
+          const sourceTag = decodeHtmlEntities(
+            item.match(/<News:Source[^>]*>([\s\S]*?)<\/News:Source>/i)?.[1] ||
+            item.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] ||
+            ""
+          );
+          const rssImage = extractRssImage(item);
+          const descText = extractRssDescription(item);
+
+          let title = decodeHtmlEntities(rawTitle.replace(/<[^>]+>/g, ""));
+          if (sourceTag && title.endsWith(` - ${sourceTag}`)) {
+            title = title.slice(0, -(` - ${sourceTag}`.length)).trim();
+          }
+
+          const link = cleanRedirectLink(rawLink);
+          if (title && link && link.startsWith("http")) {
+            validCount++;
+            const insiderInfo = detectInsiderMention(title, descText);
+            rawNews.push({
+              title,
+              link,
+              pubDate,
+              waktu: formatPubDateWIB(pubDate),
+              sumber: sourceTag || feed.sumber,
+              image: rssImage,
+              desc: descText,
+              isCorporateCatalyst: isCorporateCatalystNews(title, descText) || insiderInfo.hasMatch,
+              insiderInfo
+            });
+          }
+        }
+        if (validCount > 0) {
+          rssSourceTelemetry.push({ name: feed.sumber, count: validCount });
+        }
+      } catch (e) {
+        console.warn(`RSS ${feed.sumber} gagal:`, e.message);
+        failedRssFeeds.push(`${feed.sumber} (${e.message})`);
+      }
+    });
 
     if (failedRssFeeds.length >= 4) {
       await logSystemError(
@@ -809,14 +892,12 @@
     const corporateNewsPool = dedupedNews.filter(n => n.isCorporateCatalyst).slice(0, 12);
     const curatedNewsBase = dedupedNews.slice(0, 12);
 
-    const enrichedNews = await Promise.all(
-      curatedNewsBase.map(async (item, idx) => {
-        let img = item.image || "";
-        if (!img) img = await fetchOgImage(item.link);
-        if (!img) img = await findBingNewsThumbnail(item.title);
-        return { ...item, id: idx, image: img };
-      })
-    );
+    const enrichedNews = await mapWithConcurrency(curatedNewsBase, 4, async (item, idx) => {
+      let img = item.image || "";
+      if (!img) img = await fetchOgImage(item.link);
+      if (!img) img = await findBingNewsThumbnail(item.title);
+      return { ...item, id: idx, image: img };
+    });
 
     enrichedNews.sort((a, b) => {
       const imgDiff = (b.image ? 1 : 0) - (a.image ? 1 : 0);
@@ -927,7 +1008,7 @@ Balas HANYA JSON murni:
     }
   ]
 }`,
-        { waktu_wib: wibNow.toISOString(), is_weekend: !isWeekday, macroQuotes, rawNews: rawNewsForAI },
+        { waktu_wib: new Date().toISOString(), is_weekend: !isWeekday, macroQuotes, rawNews: rawNewsForAI },
         0.1
       );
 
@@ -1075,6 +1156,13 @@ Balas HANYA JSON murni:
     // 4. MODUL INVESTMENT (TARGET +50% – MULTIBAGGER + INSIDER & TOKOH BEREPUTASI BERSIH)
     async function runInvestmentMultibaggerScan() {
       try {
+        // Kunci permanen: jika EOD ini sudah punya sinyal Investment valid dan bukan paksaan manual mode="investment", jangan timpa!
+        const forceOverwriteInv = isManualRun && inputMode === "investment";
+        if (hasLockedInvForEod && !forceOverwriteInv) {
+          console.log(`Investment untuk EOD ${targetEod} sudah terkunci (${invOld.daftar_investment.length} emiten). Dilewati agar tidak tertimpa.`);
+          return;
+        }
+
         if (!modelList) modelList = await getGroqModels();
 
         const baseCols = ["name", "close", "change", "Value.Traded", "relative_volume_10d_calc"];
@@ -1126,7 +1214,7 @@ Balas HANYA JSON murni:
           await logSystemError(
             "WARNING",
             "INVESTMENT",
-            "Scanner kandidat Investment tidak mengembalikan data emiten",
+            "Scanner kandidat Investment tidak mengembalikan data emiten (data lama dipertahankan)",
             "Periksa akses scanner.tradingview.com pada modul Investment."
           );
           return;
@@ -1176,8 +1264,7 @@ Balas HANYA JSON murni:
           };
         }
 
-        const enrichedCandidates = [];
-        for (const cand of tvCandidates.slice(0, 15)) {
+        const enrichedCandidates = await mapWithConcurrency(tvCandidates.slice(0, 15), 4, async (cand) => {
           let ret1m = null;
           let ret3m = null;
           let low3m = null;
@@ -1200,11 +1287,9 @@ Balas HANYA JSON murni:
           } catch (_) {}
 
           const insiderMatch = matchTrustedInsiderForTicker(cand.ticker);
-
-          // Guardrail Anti-Pucuk: jika sudah naik > 35% dalam 1 bulan, tandai risiko tinggi
           const isOverextended = typeof ret1m === "number" && ret1m > 35;
 
-          enrichedCandidates.push({
+          return {
             ...cand,
             ret_1m_pct: ret1m,
             ret_3m_pct: ret3m,
@@ -1212,8 +1297,8 @@ Balas HANYA JSON murni:
             resistance_3m: high3m,
             insider_terdeteksi: insiderMatch,
             warning_pucuk: isOverextended
-          });
-        }
+          };
+        });
 
         const corpNewsForAI = (corporateNewsPool.length > 0 ? corporateNewsPool : finalRawNews.slice(0, 8)).map(n => ({
           judul: n.title,
@@ -1236,7 +1321,7 @@ Evaluasi kandidat emiten berdasarkan 4 PILAR UTAMA dengan prinsip VALUE TINGGI &
 ATURAN MANAJEMEN RISIKO KETAT:
 - JANGAN rekomendasikan saham gorengan tanpa fundamental atau yang sudah naik >35% dalam 1 bulan terakhir (rawan pucuk), kecuali jika baru saja ada pengumuman injeksi aset besar dengan rasio risk-reward sangat aman.
 - Utamakan emiten yang memiliki EPS positif atau dukungan pengendali/insider bereputasi bersih sehingga risiko penurunan terbatas.
-- Pilih maksimal 4 emiten terbaik (atau 1-3 jika kondisi selektif).
+- Pilih maksimal 4 emiten terbaik (minimal 1-3 kandidat terbaik yang memenuhi syarat).
 
 Balas HANYA JSON murni:
 {
@@ -1345,6 +1430,18 @@ Balas HANYA JSON murni:
           });
         }
 
+        // Perlindungan Anti-Kosong: JANGAN timpa daftar_investment yang sudah ada jika hasil scan baru 0 emiten!
+        if (daftarInvestment.length === 0 && Array.isArray(invOld.daftar_investment) && invOld.daftar_investment.length > 0) {
+          console.warn(`Hasil scan Investment baru 0 emiten; mempertahankan ${invOld.daftar_investment.length} emiten sebelumnya agar tidak kosong.`);
+          await logSystemError(
+            "WARNING",
+            "INVESTMENT",
+            "Hasil scan Investment 0 emiten — daftar sebelumnya dikunci dan dipertahankan",
+            "AI mengembalikan 0 kandidat valid; data lama tidak ditimpa."
+          );
+          return;
+        }
+
         const investmentPayload = {
           tanggal_bursa: targetEod,
           updated_at: new Date().toISOString(),
@@ -1423,14 +1520,34 @@ Balas HANYA JSON murni:
     if (inputMode === "investment") {
       await fbWrite("bpjs_meta", "PATCH", {
         quota_date: todayStr,
-        ia_used_today: Math.min(5, iaUsedToday),
+        ia_used_today: iaUsedToday,
         ia_limit_daily: 5,
+        last_ia_eod: targetEod,
         groq_calls_today: groqCallsToday,
         last_news_sync: new Date().toISOString(),
         last_investment_sync: new Date().toISOString(),
         news_telemetry: newsTelemetryPayload
       });
       console.log("Scan Investment selesai.");
+      return;
+    }
+
+    // Kunci permanen BPJS jika EOD ini sudah tersimpan & bukan manual full run
+    const forceOverwriteBpjs = isManualRun && inputMode === "full";
+    if (hasLockedBpjsForEod && !forceOverwriteBpjs) {
+      if (isMarketHours) {
+        await refreshIntradayLivePrices();
+      }
+      await fbWrite("bpjs_meta", "PATCH", {
+        quota_date: todayStr,
+        ia_used_today: iaUsedToday,
+        ia_limit_daily: 5,
+        last_ia_eod: targetEod,
+        groq_calls_today: groqCallsToday,
+        last_news_sync: new Date().toISOString(),
+        news_telemetry: newsTelemetryPayload
+      });
+      console.log(`BPJS untuk EOD ${targetEod} sudah terkunci (${bpjsOld.daftar_sinyal.length} emiten).`);
       return;
     }
 
@@ -1522,12 +1639,12 @@ Balas HANYA JSON murni:
       if (!info) continue;
 
       if (i > 0) await sleep(2200);
-      iaUsedToday++;
       let brErrorDetail = "";
       let br = await fetchWithTimeout(`https://api.indexalpha.id/stocks/broker-summary?ticker=${tk}&from=${tgl}&to=${tgl}&investor=all&market=RG`, {
         headers: { "accept": "application/json", "Authorization": "Bearer " + IA }
       }, 12000).then(async r => {
-        if (!r.ok) brErrorDetail = `HTTP ${r.status}`;
+        if (r.ok) iaUsedToday++;
+        else brErrorDetail = `HTTP ${r.status}`;
         return r.json();
       }).catch(e => {
         brErrorDetail = e.message;
@@ -1537,11 +1654,11 @@ Balas HANYA JSON murni:
       if ((!br || !br.success || !br.data?.length) && i === 0) {
         const prevTgl = getTglBursa(1);
         await sleep(2200);
-        iaUsedToday++;
         br = await fetchWithTimeout(`https://api.indexalpha.id/stocks/broker-summary?ticker=${tk}&from=${prevTgl}&to=${prevTgl}&investor=all&market=RG`, {
           headers: { "accept": "application/json", "Authorization": "Bearer " + IA }
         }, 12000).then(async r => {
-          if (!r.ok) brErrorDetail = `HTTP ${r.status} (EOD ${prevTgl})`;
+          if (r.ok) iaUsedToday++;
+          else brErrorDetail = `HTTP ${r.status} (EOD ${prevTgl})`;
           return r.json();
         }).catch(e => {
           brErrorDetail = e.message;
@@ -1676,7 +1793,7 @@ ATURAN KETAT:
 
     await fbWrite("bpjs_meta", "PATCH", {
       quota_date: todayStr,
-      ia_used_today: Math.min(5, iaUsedToday),
+      ia_used_today: iaUsedToday,
       ia_limit_daily: 5,
       last_ia_eod: hasil.length > 0 ? tgl : (metaOld.last_ia_eod || "-"),
       groq_calls_today: groqCallsToday,
