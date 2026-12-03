@@ -1,7 +1,7 @@
 (async () => {
   const DB = (process.env.FIREBASE_DB_URL || "https://signalsaham-9826a-default-rtdb.asia-southeast1.firebasedatabase.app").replace(/\/+$/, "");
-  const IA = process.env.INDEXALPHA_API_KEY || ("ia_live_" + "23UjBBj4A-L4YF1Iihbln-AJ");
-  const GR = process.env.GROQ_API_KEY || ("gsk_" + "WTfreY9SawK1JkdHWJm4WGdyb3FYfx49Jck1WFb0DGLjT26KwLbq");
+  const IA = (process.env.INDEXALPHA_API_KEY || "").trim();
+  const GR = (process.env.GROQ_API_KEY || "").trim();
 
   const BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -239,6 +239,70 @@
     };
   }
 
+  function getFraksiBEI(harga) {
+    const h = Math.round(harga);
+    if (h >= 5000) return 25;
+    if (h >= 2000) return 10;
+    if (h >= 500) return 5;
+    if (h >= 200) return 2;
+    return 1;
+  }
+
+  function bulatkanFraksiBEI(harga) {
+    const h = Math.round(harga);
+    const f = getFraksiBEI(h);
+    return Math.max(1, Math.round(h / f) * f);
+  }
+
+  function hitungPlanBpjsRealistis(hargaClose) {
+    const close = Math.max(50, Math.round(hargaClose));
+    const tick = getFraksiBEI(close);
+
+    const rawMaxEntry = bulatkanFraksiBEI(close * 1.012);
+    const maxEntry = Math.min(close + tick * 3, Math.max(close + tick, rawMaxEntry));
+
+    let cutLoss = bulatkanFraksiBEI(close * 0.98);
+    if (cutLoss >= close - tick * 2) {
+      cutLoss = Math.max(50, close - tick * 3);
+    }
+
+    const riskRupiah = Math.max(tick * 2, maxEntry - cutLoss);
+
+    const minTpByRR = maxEntry + Math.ceil((riskRupiah * 1.6) / tick) * tick;
+    const minTpByPct = bulatkanFraksiBEI(maxEntry * 1.038);
+    const minTpByTick = maxEntry + tick * 5;
+    const targetTp = Math.max(minTpByRR, minTpByPct, minTpByTick);
+
+    const rrRatio = Number(((targetTp - maxEntry) / riskRupiah).toFixed(2));
+    return {
+      max_beli_pagi: maxEntry,
+      target_tp: targetTp,
+      cut_loss: cutLoss,
+      risk_reward_ratio: rrRatio
+    };
+  }
+
+  function hitungPlanScalpingIntraday(hargaEntry) {
+    const entry = Math.max(50, Math.round(hargaEntry));
+    const tick = getFraksiBEI(entry);
+
+    const targetTp = Math.max(entry + tick * 3, bulatkanFraksiBEI(entry * 1.035));
+    let cutLoss = bulatkanFraksiBEI(entry * 0.982);
+    if (cutLoss >= entry - tick) {
+      cutLoss = Math.max(50, entry - tick * 2);
+    }
+
+    return {
+      entry,
+      harga_close: entry,
+      max_beli_pagi: entry,
+      target_tp: targetTp,
+      tp: targetTp,
+      cut_loss: cutLoss,
+      sl: cutLoss
+    };
+  }
+
   // Tarik data harian (1mo) + intraday real-time (1d/5m) termasuk Harga Open 09:00 WIB & pergerakan chart live
   async function fetchLiveStockData(ticker, fallbackClose = 0) {
     const sym = encodeURIComponent(ticker + ".JK");
@@ -351,7 +415,7 @@
   }
 
   function evaluateGapAndLiveStatus(sig, liveInfo) {
-    const closePrev = Number(sig.harga_close || 0);
+    const closePrev = Number(sig.harga_close || sig.close || sig.entry || 0);
     const maxEntry = Number(sig.max_beli_pagi || sig.entry || closePrev);
     const tp = Number(sig.target_tp || sig.tp || 0);
     const sl = Number(sig.cut_loss || sig.sl || 0);
@@ -369,13 +433,13 @@
     }
 
     // Kunci permanen status HIT TP / HIT SL jika sudah pernah tercapai pada sesi hari ini
-    const prevStatus = String(sig.status_live_tpsl || "").toUpperCase();
+    const prevStatus = String(sig.status_live_tpsl || sig.status || "").toUpperCase();
     let statusLiveTpsl = "MENUNGGU SESI";
     if (prevStatus === "HIT TP" || prevStatus === "HIT SL") {
       statusLiveTpsl = prevStatus;
     } else if (openPx > 0 || livePx > 0) {
-      if (tp > 0 && highPx >= tp) statusLiveTpsl = "HIT TP";
-      else if (sl > 0 && lowPx > 0 && lowPx <= sl) statusLiveTpsl = "HIT SL";
+      if (tp > 0 && (highPx >= tp || livePx >= tp)) statusLiveTpsl = "HIT TP";
+      else if (sl > 0 && ((lowPx > 0 && lowPx <= sl) || (livePx > 0 && livePx <= sl))) statusLiveTpsl = "HIT SL";
       else if (openPx > 0) statusLiveTpsl = "LIVE MARKET";
     }
 
@@ -392,13 +456,245 @@
     };
   }
 
-  // Update cepat Harga Open 09:00 WIB & Chart Intraday Real-Time untuk BPJS, Investment, & Scalping (Anti-CORS Browser)
-  async function refreshIntradayLivePrices() {
+  // Arsipkan sinyal Scalping yang sudah HIT TP / HIT SL ke bpjs_history agar langsung pindah ke tab Riwayat
+  async function archiveHitScalpingToHistory(todayStr, hitItems) {
+    if (!Array.isArray(hitItems) || hitItems.length === 0) return;
     try {
-      const [bpjsObj, invObj, scalpObj] = await Promise.all([
+      const histToday = await fetchWithTimeout(`${DB}/bpjs_history/${todayStr}.json`, {}, 9000)
+        .then(r => r.json())
+        .catch(() => null);
+
+      const baseHist = histToday && typeof histToday === "object"
+        ? histToday
+        : {
+            tanggal_bursa: todayStr,
+            updated_at: new Date().toISOString(),
+            daftar_sinyal: []
+          };
+
+      const existingList = Array.isArray(baseHist.daftar_sinyal) ? [...baseHist.daftar_sinyal] : [];
+      const existingScalpList = Array.isArray(baseHist.scalping_sinyal) ? [...baseHist.scalping_sinyal] : [];
+
+      for (const item of hitItems) {
+        const tk = String(item.ticker || "").toUpperCase();
+        if (!tk) continue;
+
+        const st = String(item.status_live_tpsl || item.status || "").toUpperCase();
+        const isTp = st === "HIT TP";
+        const hasilText = isTp ? "KENA TP (PROFIT)" : "KENA SL (CUT LOSS)";
+        const exitPx = isTp
+          ? Number(item.target_tp || item.tp || item.harga_live || 0)
+          : Number(item.cut_loss || item.sl || item.harga_live || 0);
+
+        const archivedEntry = {
+          ...item,
+          ticker: tk,
+          tipe_sinyal: "SCALPING",
+          sinyal: item.sinyal || "SCALPING INTRADAY",
+          tanggal_call: item.tanggal_call || todayStr,
+          jam_call: item.jam_call || formatJamWIB(),
+          harga_close: Number(item.harga_close || item.entry || item.close || 0),
+          max_beli_pagi: Number(item.max_beli_pagi || item.entry || item.harga_close || 0),
+          target_tp: Number(item.target_tp || item.tp || 0),
+          cut_loss: Number(item.cut_loss || item.sl || 0),
+          status_live_tpsl: st,
+          hasil: hasilText,
+          harga_exit: exitPx,
+          tgl_exit: todayStr,
+          archived_at_wib: formatJamWIB()
+        };
+
+        const idxMain = existingList.findIndex(x => String(x?.ticker || "").toUpperCase() === tk && x?.tipe_sinyal === "SCALPING");
+        if (idxMain >= 0) existingList[idxMain] = archivedEntry;
+        else existingList.unshift(archivedEntry);
+
+        const idxScalp = existingScalpList.findIndex(x => String(x?.ticker || "").toUpperCase() === tk);
+        if (idxScalp >= 0) existingScalpList[idxScalp] = archivedEntry;
+        else existingScalpList.unshift(archivedEntry);
+      }
+
+      await fbWrite(`bpjs_history/${todayStr}`, "PATCH", {
+        tanggal_bursa: todayStr,
+        updated_at: new Date().toISOString(),
+        daftar_sinyal: existingList,
+        scalping_sinyal: existingScalpList
+      });
+      console.log(`Arsip Riwayat Scalping: ${hitItems.map(x => `${x.ticker} (${x.status_live_tpsl})`).join(", ")} dipindahkan ke bpjs_history/${todayStr}.`);
+    } catch (e) {
+      console.warn("Gagal mengarsipkan HIT TP/SL Scalping ke bpjs_history:", e.message);
+    }
+  }
+
+  // Scan kandidat baru Scalping Intraday (5 menit / momentum volume) untuk menggantikan slot yang sudah HIT TP / HIT SL
+  async function scanFreshScalpingCandidates(excludeTickersSet, neededCount = 5) {
+    if (neededCount <= 0) return [];
+    try {
+      const res = await fetchWithTimeout("https://scanner.tradingview.com/indonesia/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...BROWSER_HEADERS },
+        body: JSON.stringify({
+          filter: [
+            { left: "Value.Traded", operation: "in_range", right: [8000000000, 800000000000] },
+            { left: "change", operation: "in_range", right: [1.5, 14.0] },
+            { left: "relative_volume_10d_calc", operation: "greater", right: 1.4 },
+            { left: "close", operation: "in_range", right: [60, 10000] }
+          ],
+          symbols: { query: { types: ["stock"] }, tickers: [] },
+          columns: ["name", "close", "change", "Value.Traded", "relative_volume_10d_calc", "VWAP"],
+          sort: { sortBy: "relative_volume_10d_calc", sortOrder: "desc" },
+          range: [0, 25]
+        })
+      }, 12000).then(r => r.json()).catch(() => ({ data: [] }));
+
+      const rawRows = (res.data || [])
+        .map(r => ({
+          ticker: String(r.d?.[0] || "").toUpperCase(),
+          close: Math.round(r.d?.[1] || 0),
+          change_pct: Number((r.d?.[2] || 0).toFixed(2)),
+          val_miliar: Number(((r.d?.[3] || 0) / 1e9).toFixed(2)),
+          rvol: Number((r.d?.[4] || 1).toFixed(2)),
+          vwap: r.d?.[5] ? Math.round(r.d[5]) : null
+        }))
+        .filter(item => item.ticker && item.close > 0 && !excludeTickersSet.has(item.ticker));
+
+      const freshList = [];
+      for (const cand of rawRows.slice(0, neededCount)) {
+        const liveInfo = await fetchLiveStockData(cand.ticker, cand.close);
+        const refPx = liveInfo.harga_live > 0 ? liveInfo.harga_live : cand.close;
+        const plan = hitungPlanScalpingIntraday(refPx);
+        freshList.push({
+          ticker: cand.ticker,
+          tanggal_call: getWIBDateStr(),
+          jam_call: formatJamWIB(),
+          ...plan,
+          harga_open: liveInfo.harga_open,
+          harga_live: refPx,
+          persen_naik: cand.change_pct,
+          persen_live: liveInfo.persen_live || cand.change_pct,
+          lonjakan_volume: cand.rvol,
+          nilai_transaksi_miliar: cand.val_miliar,
+          vwap: cand.vwap || refPx,
+          status_live_tpsl: "LIVE MARKET",
+          status_gap: "LAYAK BELI",
+          sinyal: "SCALPING INTRADAY",
+          alasan: `Lonjakan volume ${cand.rvol}x dengan momentum +${cand.change_pct}% dan transaksi Rp ${cand.val_miliar} M.`,
+          live_updated_wib: liveInfo.live_updated_wib,
+          ...(liveInfo.riwayat_harga ? { riwayat_harga: liveInfo.riwayat_harga } : {}),
+          ...(Array.isArray(liveInfo.intraday_series) ? { intraday_series: liveInfo.intraday_series } : {})
+        });
+      }
+      return freshList;
+    } catch (e) {
+      console.warn("Scan kandidat baru Scalping gagal:", e.message);
+      return [];
+    }
+  }
+
+  // Sinkronkan harga live Scalping, pindahkan otomatis yang HIT TP/SL ke Riwayat, dan isi ulang kandidat aktif baru
+  async function syncAndRotateScalpingSignals(isMarketHours, todayStr) {
+    try {
+      const scalpObj = await fetchWithTimeout(`${DB}/scalping_signals.json`, {}, 10000)
+        .then(r => r.json())
+        .catch(() => null);
+
+      let scalpKey = "daftar_scalping";
+      let currentList = [];
+
+      if (Array.isArray(scalpObj)) {
+        scalpKey = null;
+        currentList = scalpObj.filter(Boolean);
+      } else if (scalpObj && typeof scalpObj === "object") {
+        if (Array.isArray(scalpObj.daftar_scalping)) {
+          scalpKey = "daftar_scalping";
+          currentList = scalpObj.daftar_scalping.filter(Boolean);
+        } else if (Array.isArray(scalpObj.daftar_sinyal)) {
+          scalpKey = "daftar_sinyal";
+          currentList = scalpObj.daftar_sinyal.filter(Boolean);
+        } else if (Array.isArray(scalpObj.signals)) {
+          scalpKey = "signals";
+          currentList = scalpObj.signals.filter(Boolean);
+        }
+      }
+
+      const activeRemaining = [];
+      const newlyHitItems = [];
+      const excludeTickers = new Set();
+
+      if (currentList.length > 0) {
+        const evaluated = await mapWithConcurrency(currentList, 3, async (sc) => {
+          if (!sc || !sc.ticker) return null;
+          const tk = String(sc.ticker).toUpperCase();
+          const prevSt = String(sc.status_live_tpsl || sc.status || "").toUpperCase();
+
+          // Jika dari awal sudah bertanda HIT TP / HIT SL, langsung tandai untuk dipindah ke Riwayat
+          if (prevSt === "HIT TP" || prevSt === "HIT SL") {
+            return { ...sc, ticker: tk, status_live_tpsl: prevSt };
+          }
+
+          const liveInfo = await fetchLiveStockData(tk, Number(sc.harga_close || sc.close || sc.entry || 0));
+          const patch = evaluateGapAndLiveStatus(sc, liveInfo);
+          return { ...sc, ticker: tk, ...patch };
+        });
+
+        for (const item of evaluated.filter(Boolean)) {
+          excludeTickers.add(item.ticker);
+          const st = String(item.status_live_tpsl || "").toUpperCase();
+          if (st === "HIT TP" || st === "HIT SL") {
+            newlyHitItems.push(item);
+          } else {
+            activeRemaining.push(item);
+          }
+        }
+      }
+
+      // Pindahkan semua yang HIT TP / HIT SL ke bpjs_history
+      if (newlyHitItems.length > 0) {
+        await archiveHitScalpingToHistory(todayStr, newlyHitItems);
+      }
+
+      // Cek juga apakah ada ticker scalping yang sudah masuk Riwayat hari ini agar tidak muncul ulang
+      const histToday = await fetchWithTimeout(`${DB}/bpjs_history/${todayStr}/scalping_sinyal.json`, {}, 8000)
+        .then(r => r.json())
+        .catch(() => null);
+      if (Array.isArray(histToday)) {
+        for (const h of histToday) {
+          if (h?.ticker) excludeTickers.add(String(h.ticker).toUpperCase());
+        }
+      }
+
+      // Isi ulang slot kosong dengan kandidat aktif baru selama jam bursa (atau jika daftar aktif kosong)
+      let finalScalpList = [...activeRemaining];
+      if ((isMarketHours || finalScalpList.length === 0) && finalScalpList.length < 5) {
+        const replacements = await scanFreshScalpingCandidates(excludeTickers, 5 - finalScalpList.length);
+        if (replacements.length > 0) {
+          finalScalpList = [...finalScalpList, ...replacements].slice(0, 5);
+          console.log(`Radar Scalping diisi ${replacements.length} kandidat aktif baru: ${replacements.map(r => r.ticker).join(", ")}`);
+        }
+      }
+
+      if (scalpKey === null && Array.isArray(scalpObj)) {
+        await fbWrite("scalping_signals", "PUT", finalScalpList);
+      } else {
+        await fbWrite("scalping_signals", "PATCH", {
+          [scalpKey]: finalScalpList,
+          updated_at: new Date().toISOString(),
+          live_price_updated_at: new Date().toISOString()
+        });
+      }
+
+      return { activeCount: finalScalpList.length, movedToHistory: newlyHitItems.length };
+    } catch (e) {
+      console.warn("Sinkronisasi & rotasi Scalping gagal:", e.message);
+      return { activeCount: 0, movedToHistory: 0 };
+    }
+  }
+
+  // Update cepat Harga Open 09:00 WIB & Chart Intraday Real-Time untuk BPJS, Investment, & Scalping (Anti-CORS Browser)
+  async function refreshIntradayLivePrices(isMarketHours, todayStr) {
+    try {
+      const [bpjsObj, invObj] = await Promise.all([
         fetchWithTimeout(`${DB}/bpjs_signals.json`, {}, 10000).then(r => r.json()).catch(() => null),
-        fetchWithTimeout(`${DB}/investment_signals.json`, {}, 10000).then(r => r.json()).catch(() => null),
-        fetchWithTimeout(`${DB}/scalping_signals.json`, {}, 10000).then(r => r.json()).catch(() => null)
+        fetchWithTimeout(`${DB}/investment_signals.json`, {}, 10000).then(r => r.json()).catch(() => null)
       ]);
 
       let updatedCount = 0;
@@ -439,40 +735,10 @@
         });
       }
 
-      // Sinkronkan juga harga intraday scalping_signals ke Firebase agar browser tidak kena blokir CORS Yahoo Finance
-      if (scalpObj) {
-        const scalpKey = Array.isArray(scalpObj)
-          ? null
-          : Array.isArray(scalpObj.daftar_scalping)
-          ? "daftar_scalping"
-          : Array.isArray(scalpObj.daftar_sinyal)
-          ? "daftar_sinyal"
-          : Array.isArray(scalpObj.signals)
-          ? "signals"
-          : null;
+      // Sekaligus sinkronkan live price Scalping, pindahkan yang HIT TP/SL ke Riwayat, & rotasi kandidat baru
+      const scalpRes = await syncAndRotateScalpingSignals(isMarketHours, todayStr);
 
-        const scalpList = Array.isArray(scalpObj) ? scalpObj : (scalpKey ? scalpObj[scalpKey] : null);
-
-        if (Array.isArray(scalpList) && scalpList.length > 0) {
-          const updatedScalp = await mapWithConcurrency(scalpList, 3, async (sc) => {
-            if (!sc || !sc.ticker) return sc;
-            const liveInfo = await fetchLiveStockData(sc.ticker, Number(sc.harga_close || sc.close || 0));
-            const patch = evaluateGapAndLiveStatus(sc, liveInfo);
-            return { ...sc, ...patch };
-          });
-
-          if (Array.isArray(scalpObj)) {
-            await fbWrite("scalping_signals", "PUT", updatedScalp);
-          } else {
-            await fbWrite("scalping_signals", "PATCH", {
-              [scalpKey]: updatedScalp,
-              live_price_updated_at: new Date().toISOString()
-            });
-          }
-        }
-      }
-
-      console.log(`Live intraday & Open 09:00 WIB diperbarui untuk ${updatedCount} sinyal BPJS + Investment/Scalping.`);
+      console.log(`Live intraday diperbarui: ${updatedCount} BPJS + Investment | Scalping aktif: ${scalpRes.activeCount}, dipindah ke Riwayat: ${scalpRes.movedToHistory}.`);
     } catch (e) {
       console.warn("Refresh intraday gagal:", e.message);
       await logSystemError("WARNING", "LIVE_CHART", "Gagal memperbarui harga Open & chart intraday", e.message);
@@ -491,8 +757,17 @@
 
     console.log(`Start Engine | WIB: ${formatWaktuLogWIB()} | Mode: ${inputMode} | Manual: ${isManualRun}`);
 
+    if (!GR) {
+      await logSystemError(
+        "WARNING",
+        "CONFIG",
+        "GROQ_API_KEY belum diatur di GitHub Secrets",
+        "Tambahkan secret GROQ_API_KEY pada Settings > Secrets and variables > Actions."
+      );
+    }
+
     if (inputMode === "intraday") {
-      await refreshIntradayLivePrices();
+      await refreshIntradayLivePrices(isMarketHours, todayStr);
       await fbWrite("bpjs_meta", "PATCH", {
         last_live_chart_sync: new Date().toISOString()
       });
@@ -653,49 +928,6 @@
       return "";
     }
 
-    function getFraksiBEI(harga) {
-      const h = Math.round(harga);
-      if (h >= 5000) return 25;
-      if (h >= 2000) return 10;
-      if (h >= 500) return 5;
-      if (h >= 200) return 2;
-      return 1;
-    }
-
-    function bulatkanFraksiBEI(harga) {
-      const h = Math.round(harga);
-      const f = getFraksiBEI(h);
-      return Math.max(1, Math.round(h / f) * f);
-    }
-
-    function hitungPlanBpjsRealistis(hargaClose, buyAvgBandar = 0) {
-      const close = Math.max(50, Math.round(hargaClose));
-      const tick = getFraksiBEI(close);
-
-      const rawMaxEntry = bulatkanFraksiBEI(close * 1.012);
-      const maxEntry = Math.min(close + tick * 3, Math.max(close + tick, rawMaxEntry));
-
-      let cutLoss = bulatkanFraksiBEI(close * 0.98);
-      if (cutLoss >= close - tick * 2) {
-        cutLoss = Math.max(50, close - tick * 3);
-      }
-
-      const riskRupiah = Math.max(tick * 2, maxEntry - cutLoss);
-
-      const minTpByRR = maxEntry + Math.ceil((riskRupiah * 1.6) / tick) * tick;
-      const minTpByPct = bulatkanFraksiBEI(maxEntry * 1.038);
-      const minTpByTick = maxEntry + tick * 5;
-      const targetTp = Math.max(minTpByRR, minTpByPct, minTpByTick);
-
-      const rrRatio = Number(((targetTp - maxEntry) / riskRupiah).toFixed(2));
-      return {
-        max_beli_pagi: maxEntry,
-        target_tp: targetTp,
-        cut_loss: cutLoss,
-        risk_reward_ratio: rrRatio
-      };
-    }
-
     const [metaOldRaw, newsOldRaw, bpjsOldRaw, invOldRaw] = await Promise.all([
       fetchWithTimeout(`${DB}/bpjs_meta.json`, {}, 10000).then(r => r.json()).catch(() => ({})),
       fetchWithTimeout(`${DB}/bpjs_news.json`, {}, 10000).then(r => r.json()).catch(() => ({})),
@@ -712,17 +944,18 @@
     let groqCallsToday = metaOld.quota_date === todayStr ? (metaOld.groq_calls_today || 0) : 0;
     let iaUsedToday = metaOld.quota_date === todayStr ? (metaOld.ia_used_today || 0) : 0;
 
-    // Kunci EOD berdasarkan last_ia_eod & ketersediaan data tersimpan (tidak hilang saat iaUsedToday reset tengah malam)
+    // Kunci permanen scan malam BPJS & Investment berdasarkan tanggal EOD (tidak hilang saat iaUsedToday reset tengah malam)
     const hasLockedBpjsForEod =
-      bpjsOld.tanggal_bursa === targetEod &&
+      (metaOld.last_eod_scan_date === targetEod || metaOld.last_ia_eod === targetEod || bpjsOld.tanggal_bursa === targetEod) &&
       Array.isArray(bpjsOld.daftar_sinyal) &&
       bpjsOld.daftar_sinyal.length > 0;
+
     const hasLockedInvForEod =
-      invOld.tanggal_bursa === targetEod &&
+      (metaOld.last_inv_scan_date === targetEod || invOld.tanggal_bursa === targetEod) &&
       Array.isArray(invOld.daftar_investment) &&
       invOld.daftar_investment.length > 0;
 
-    const sudahScanEodIni = metaOld.last_ia_eod === targetEod && (hasLockedBpjsForEod || hasLockedInvForEod);
+    const sudahScanEodIni = hasLockedBpjsForEod && hasLockedInvForEod;
 
     const isMorningWindow = isWeekday && wibHour >= 7 && wibHour <= 10;
     const isFullRun =
@@ -909,6 +1142,7 @@
     console.log(`Total berita RSS terkumpul: ${finalRawNews.length} artikel | Katalis korporasi & insider: ${corporateNewsPool.length}`);
 
     async function getGroqModels() {
+      if (!GR) return [];
       try {
         const modelsRes = await fetchWithTimeout("https://api.groq.com/openai/v1/models", {
           headers: { "Authorization": "Bearer " + GR }
@@ -934,6 +1168,7 @@
     }
 
     async function callGroqJSON(modelList, systemPrompt, userPayload, temperature = 0.15) {
+      if (!GR || !Array.isArray(modelList) || modelList.length === 0) return null;
       let lastErrMsg = "no response";
       const maxAttempts = Math.min(3, Math.max(1, modelList.length));
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -1154,12 +1389,15 @@ Balas HANYA JSON murni:
     await evaluateHistoryTpSl();
 
     // 4. MODUL INVESTMENT (TARGET +50% – MULTIBAGGER + INSIDER & TOKOH BEREPUTASI BERSIH)
+    let invScanSucceeded = hasLockedInvForEod;
+
     async function runInvestmentMultibaggerScan() {
       try {
         // Kunci permanen: jika EOD ini sudah punya sinyal Investment valid dan bukan paksaan manual mode="investment", jangan timpa!
         const forceOverwriteInv = isManualRun && inputMode === "investment";
         if (hasLockedInvForEod && !forceOverwriteInv) {
           console.log(`Investment untuk EOD ${targetEod} sudah terkunci (${invOld.daftar_investment.length} emiten). Dilewati agar tidak tertimpa.`);
+          invScanSucceeded = true;
           return;
         }
 
@@ -1439,6 +1677,12 @@ Balas HANYA JSON murni:
             "Hasil scan Investment 0 emiten — daftar sebelumnya dikunci dan dipertahankan",
             "AI mengembalikan 0 kandidat valid; data lama tidak ditimpa."
           );
+          invScanSucceeded = true;
+          return;
+        }
+
+        if (daftarInvestment.length === 0) {
+          console.warn("Hasil scan Investment 0 emiten dan belum ada cache sebelumnya.");
           return;
         }
 
@@ -1454,6 +1698,7 @@ Balas HANYA JSON murni:
         };
 
         await fbWrite("investment_signals", "PUT", investmentPayload);
+        invScanSucceeded = true;
         console.log(`SUKSES FIREBASE: ${daftarInvestment.length} kandidat Investment (+50% / Multibagger + Insider) tersimpan.`);
       } catch (e) {
         console.warn("Modul Investment mengalami kendala:", e.message);
@@ -1487,6 +1732,8 @@ Balas HANYA JSON murni:
         ia_used_today: iaUsedToday,
         ia_limit_daily: 5,
         last_ia_eod: metaOld.last_ia_eod || "-",
+        last_eod_scan_date: metaOld.last_eod_scan_date || "-",
+        last_inv_scan_date: metaOld.last_inv_scan_date || "-",
         groq_calls_today: groqCallsToday,
         last_news_sync: new Date().toISOString(),
         last_signal_sync: new Date().toISOString(),
@@ -1499,7 +1746,10 @@ Balas HANYA JSON murni:
 
     if (!isFullRun) {
       if (isMarketHours) {
-        await refreshIntradayLivePrices();
+        await refreshIntradayLivePrices(isMarketHours, todayStr);
+      } else {
+        // Tetap arsipkan jika ada item HIT TP/SL yang tertinggal di node scalping_signals
+        await syncAndRotateScalpingSignals(false, todayStr);
       }
       await fbWrite("bpjs_meta", "PATCH", {
         quota_date: todayStr,
@@ -1523,6 +1773,7 @@ Balas HANYA JSON murni:
         ia_used_today: iaUsedToday,
         ia_limit_daily: 5,
         last_ia_eod: targetEod,
+        ...(invScanSucceeded ? { last_inv_scan_date: targetEod } : {}),
         groq_calls_today: groqCallsToday,
         last_news_sync: new Date().toISOString(),
         last_investment_sync: new Date().toISOString(),
@@ -1536,13 +1787,17 @@ Balas HANYA JSON murni:
     const forceOverwriteBpjs = isManualRun && inputMode === "full";
     if (hasLockedBpjsForEod && !forceOverwriteBpjs) {
       if (isMarketHours) {
-        await refreshIntradayLivePrices();
+        await refreshIntradayLivePrices(isMarketHours, todayStr);
+      } else {
+        await syncAndRotateScalpingSignals(false, todayStr);
       }
       await fbWrite("bpjs_meta", "PATCH", {
         quota_date: todayStr,
         ia_used_today: iaUsedToday,
         ia_limit_daily: 5,
         last_ia_eod: targetEod,
+        last_eod_scan_date: targetEod,
+        ...(invScanSucceeded ? { last_inv_scan_date: targetEod } : {}),
         groq_calls_today: groqCallsToday,
         last_news_sync: new Date().toISOString(),
         news_telemetry: newsTelemetryPayload
@@ -1551,7 +1806,22 @@ Balas HANYA JSON murni:
       return;
     }
 
-    // 5. FULL SCAN BPJS (PAGI)
+    // Cegah pengulangan otomatis jika API Key IndexAlpha sudah gagal HTTP 401/403 untuk EOD ini (kecuali dijalankan manual)
+    if (!forceOverwriteBpjs && metaOld.ia_auth_failed_eod === targetEod) {
+      console.warn(`Scan BPJS otomatis dilewati karena API Key IndexAlpha sebelumnya ditolak (HTTP 401/403) pada EOD ${targetEod}. Jalankan manual setelah mengganti secret INDEXALPHA_API_KEY.`);
+      await fbWrite("bpjs_meta", "PATCH", {
+        quota_date: todayStr,
+        ia_used_today: iaUsedToday,
+        ia_limit_daily: 5,
+        ...(invScanSucceeded ? { last_inv_scan_date: targetEod } : {}),
+        groq_calls_today: groqCallsToday,
+        last_news_sync: new Date().toISOString(),
+        news_telemetry: newsTelemetryPayload
+      });
+      return;
+    }
+
+    // 5. FULL SCAN BPJS
     let tgl = targetEod;
 
     async function scanTradingView(agresif = true) {
@@ -1629,6 +1899,52 @@ Balas HANYA JSON murni:
     const alasanSeleksi = sel?.alasan_seleksi || "Dipilih berdasarkan lonjakan volume relatif tertinggi, momentum harga +2,5% ke atas, dan likuiditas aktif second-liner untuk BPJS.";
     k1.forEach(s => { s.dipilih_ai = top5.includes(s.ticker); });
 
+    // Helper penarikan Broker Summary IndexAlpha dengan proteksi kuota & deteksi HTTP 401/403
+    let iaAuthBlocked = false;
+    let iaAuthErrorMessage = "";
+
+    async function fetchIndexAlphaBroksum(ticker, dateStr) {
+      if (!IA) {
+        iaAuthBlocked = true;
+        iaAuthErrorMessage = "INDEXALPHA_API_KEY belum diisi di GitHub Secrets.";
+        return { data: null, detail: iaAuthErrorMessage, authError: true };
+      }
+      if (iaUsedToday >= 5) {
+        return { data: null, detail: "Kuota harian IndexAlpha (5/5) sudah terpakai.", authError: false };
+      }
+
+      let errorDetail = "";
+      let authError = false;
+      const resData = await fetchWithTimeout(
+        `https://api.indexalpha.id/stocks/broker-summary?ticker=${ticker}&from=${dateStr}&to=${dateStr}&investor=all&market=RG`,
+        {
+          headers: { "accept": "application/json", "Authorization": "Bearer " + IA }
+        },
+        12000
+      )
+        .then(async (r) => {
+          if (r.status === 401 || r.status === 403) {
+            authError = true;
+            iaAuthBlocked = true;
+            errorDetail = `HTTP ${r.status} (API Key IndexAlpha ditolak / kedaluwarsa)`;
+            iaAuthErrorMessage = errorDetail;
+            return null;
+          }
+          if (r.ok) {
+            iaUsedToday++;
+            return r.json();
+          }
+          errorDetail = `HTTP ${r.status}`;
+          return r.json().catch(() => null);
+        })
+        .catch((e) => {
+          errorDetail = e.message;
+          return null;
+        });
+
+      return { data: resData, detail: errorDetail, authError };
+    }
+
     const hasil = [];
     const brokerChecks = [];
     const jamCallStr = formatJamWIB();
@@ -1638,33 +1954,37 @@ Balas HANYA JSON murni:
       const info = k1.find(x => x.ticker === tk);
       if (!info) continue;
 
-      if (i > 0) await sleep(2200);
-      let brErrorDetail = "";
-      let br = await fetchWithTimeout(`https://api.indexalpha.id/stocks/broker-summary?ticker=${tk}&from=${tgl}&to=${tgl}&investor=all&market=RG`, {
-        headers: { "accept": "application/json", "Authorization": "Bearer " + IA }
-      }, 12000).then(async r => {
-        if (r.ok) iaUsedToday++;
-        else brErrorDetail = `HTTP ${r.status}`;
-        return r.json();
-      }).catch(e => {
-        brErrorDetail = e.message;
-        return null;
-      });
+      if (iaAuthBlocked) {
+        brokerChecks.push({ ticker: tk, status: "AUTH_ERROR", dom3: 0, sinyal: "SKIP" });
+        continue;
+      }
 
-      if ((!br || !br.success || !br.data?.length) && i === 0) {
+      if (i > 0) await sleep(2200);
+      let { data: br, detail: brErrorDetail, authError } = await fetchIndexAlphaBroksum(tk, tgl);
+
+      // Coba mundur 1 hari bursa hanya jika bukan error otentikasi (401/403) dan kuota masih tersedia
+      if (!authError && (!br || !br.success || !br.data?.length) && i === 0 && iaUsedToday < 5) {
         const prevTgl = getTglBursa(1);
         await sleep(2200);
-        br = await fetchWithTimeout(`https://api.indexalpha.id/stocks/broker-summary?ticker=${tk}&from=${prevTgl}&to=${prevTgl}&investor=all&market=RG`, {
-          headers: { "accept": "application/json", "Authorization": "Bearer " + IA }
-        }, 12000).then(async r => {
-          if (r.ok) iaUsedToday++;
-          else brErrorDetail = `HTTP ${r.status} (EOD ${prevTgl})`;
-          return r.json();
-        }).catch(e => {
-          brErrorDetail = e.message;
-          return null;
-        });
+        const retryRes = await fetchIndexAlphaBroksum(tk, prevTgl);
+        br = retryRes.data;
+        authError = retryRes.authError;
+        if (retryRes.detail) {
+          brErrorDetail = `${retryRes.detail} (EOD ${prevTgl})`;
+        }
         if (br?.success && br.data?.length) tgl = prevTgl;
+      }
+
+      if (authError) {
+        brokerChecks.push({ ticker: tk, status: "AUTH_ERROR", dom3: 0, sinyal: "SKIP" });
+        await logSystemError(
+          "ERROR",
+          "API",
+          "API Key IndexAlpha ditolak server (HTTP 401/403)",
+          `${iaAuthErrorMessage}. Perbarui secret INDEXALPHA_API_KEY di GitHub Repository Secrets.`
+        );
+        // Hentikan sisa loop Top 5 agar tidak membuang waktu & tidak membuat spam warning berulang
+        break;
       }
 
       if (br?.success && br.data?.length) {
@@ -1715,7 +2035,7 @@ ATURAN KETAT:
           finalAlasan = defaultAlasan;
         }
 
-        const planBpjs = hitungPlanBpjsRealistis(info.harga_close, avg1);
+        const planBpjs = hitungPlanBpjsRealistis(info.harga_close);
 
         const baseSignalObj = {
           ...info,
@@ -1782,7 +2102,7 @@ ATURAN KETAT:
       await fbWrite("bpjs_signals", "PUT", payload);
       await fbWrite(`bpjs_history/${tgl}`, "PUT", payload);
       console.log("Sinyal BPJS berhasil disimpan:", hasil.length, "emiten.");
-    } else {
+    } else if (!iaAuthBlocked) {
       await logSystemError(
         "ERROR",
         "BPJS",
@@ -1791,11 +2111,17 @@ ATURAN KETAT:
       );
     }
 
+    // Pastikan Scalping juga tersinkron & memindahkan yang sudah HIT TP/SL ke Riwayat
+    await syncAndRotateScalpingSignals(isMarketHours, todayStr);
+
     await fbWrite("bpjs_meta", "PATCH", {
       quota_date: todayStr,
       ia_used_today: iaUsedToday,
       ia_limit_daily: 5,
       last_ia_eod: hasil.length > 0 ? tgl : (metaOld.last_ia_eod || "-"),
+      last_eod_scan_date: hasil.length > 0 ? tgl : (metaOld.last_eod_scan_date || "-"),
+      ...(invScanSucceeded ? { last_inv_scan_date: targetEod } : {}),
+      ia_auth_failed_eod: iaAuthBlocked ? targetEod : "",
       groq_calls_today: groqCallsToday,
       last_news_sync: new Date().toISOString(),
       last_signal_sync: new Date().toISOString(),
