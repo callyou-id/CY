@@ -549,7 +549,7 @@
           <div class="flex items-end justify-between px-1">
             <div>
               <h3 class="text-base font-extrabold text-white">Radar Intraday</h3>
-              <p class="text-xs text-slate-400">Watchlist Lonjakan Volume & Momentum 5 Menit</p>
+              <p class="text-xs text-slate-400">Watchlist Lonjakan Volume & Momentum 5 Menit • Terkunci hingga TP/SL</p>
             </div>
             <span id="count-reguler-scalp" class="text-[11px] font-mono text-slate-400">0 emiten</span>
           </div>
@@ -613,7 +613,7 @@
           <div class="flex items-center justify-between px-1">
             <div>
               <h3 class="text-base font-extrabold text-white">Kandidat Investment</h3>
-              <p class="text-xs text-slate-400">Ketuk baris emiten untuk melihat katalis korporasi & jejak insider</p>
+              <p class="text-xs text-slate-400">Ketuk baris emiten untuk melihat katalis korporasi & jejak insider • Terkunci hingga TP/SL</p>
             </div>
             <span id="count-investment-list" class="text-[11px] font-mono text-slate-400">0 emiten</span>
           </div>
@@ -1058,8 +1058,8 @@
   <!-- Application Scripts (Core & Separated Modules) -->
   <script src="./app.js?v=20261203" onerror="window.__scriptLoadErrors.push('app.js')"></script>
   <script src="./bpjs.js?v=20261203" onerror="window.__scriptLoadErrors.push('bpjs.js')"></script>
-  <script src="./scalping.js?v=20261203" onerror="window.__scriptLoadErrors.push('scalping.js')"></script>
-  <script src="./investment.js?v=20261203" onerror="window.__scriptLoadErrors.push('investment.js')"></script>
+  <script src="./scalping.js?v=20261203b" onerror="window.__scriptLoadErrors.push('scalping.js')"></script>
+  <script src="./investment.js?v=20261203b" onerror="window.__scriptLoadErrors.push('investment.js')"></script>
 
   <!-- Boot Watchdog & Anti-Stuck Recovery Layer (Web & PWA) -->
   <script>
@@ -1224,7 +1224,7 @@
       window.addEventListener('load', () => {
         const hadController = !!navigator.serviceWorker.controller;
 
-        navigator.serviceWorker.register('./sw.js').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=20261203').then((reg) => {
           reg.update().catch(() => {});
 
           document.addEventListener('visibilitychange', () => {
