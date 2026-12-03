@@ -1,7 +1,7 @@
 /* =========================================================
    call you — STAR GROUP | Core Application & Shared Engine (app.js)
-   Auth, Firebase RTDB Listeners, IDX Helpers, Order Book BPJS Parser,
-   Instant Live Quote Sync, Chart Modal, History, News/Macro & Admin Studio
+   Auth, Firebase RTDB Listeners, Signal Lock (BPJS/Scalp/Inv),
+   CORS-Safe Live Quote Sync, Chart Modal, History, News & Admin Studio
    ========================================================= */
 
 const FIREBASE_WEB_API_KEY = "AIzaSyD8QSMhRk9Unxab2kzND-e8AG6AcO2QIbM";
@@ -28,9 +28,10 @@ let lastClientSyncMs = 0;
 let isClientSyncRunning = false;
 let initialClientSyncDone = false;
 let lastNewsSyncClientMs = 0;
-let isNewsSyncRunning = false;
 let lastTouchInteractionMs = 0;
-let yahooDirectBlocked = false;
+
+const proxyCooldownUntil = {};
+const latchedTpslStatus = {};
 
 function isUserTouchingRecently(windowMs = 450) {
   return Date.now() - lastTouchInteractionMs < windowMs;
@@ -56,13 +57,52 @@ window.getClientLiveQuote = function (ticker) {
   return tk ? (clientLiveCache[tk] || null) : null;
 };
 
+/* ----------------- SIGNAL LOCK STORAGE (BPJS, SCALPING, INVESTMENT) ----------------- */
+
+function saveSignalLock(channel, dateKey, list) {
+  if (!Array.isArray(list) || list.length === 0) return;
+  try {
+    localStorage.setItem(
+      `callyou_sig_lock_${channel}`,
+      JSON.stringify({
+        date: String(dateKey || getWIBDateStr()),
+        savedAt: Date.now(),
+        list
+      })
+    );
+  } catch (_) {}
+}
+
+function loadSignalLock(channel, expectedDate = "") {
+  try {
+    const raw = localStorage.getItem(`callyou_sig_lock_${channel}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.list) || parsed.list.length === 0) return null;
+
+    // Berlaku maksimal 24 jam agar sinyal EOD malam tetap terkunci sampai sore keesokan harinya
+    if (Date.now() - Number(parsed.savedAt || 0) > 24 * 3600 * 1000) return null;
+    if (expectedDate && expectedDate !== "-" && parsed.date && parsed.date !== "-" && parsed.date !== expectedDate) {
+      // Untuk BPJS/Investment EOD malam, tanggal bursa bisa kemarin malam sementara hari ini sudah ganti tanggal
+      if (channel === "scalp") return null;
+    }
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+const initialBpjsLock = loadSignalLock("bpjs");
+const initialScalpLock = loadSignalLock("scalp", getWIBDateStr());
+const initialInvLock = loadSignalLock("inv");
+
 let appState = {
-  tanggal_bursa: "-",
+  tanggal_bursa: initialBpjsLock?.date || "-",
   updated_at: "-",
   shock_halt: false,
   shock_reason: "",
   shock_headline: "",
-  daftar_sinyal: [],
+  daftar_sinyal: initialBpjsLock?.list || [],
   funnel_tahap1: [],
   alasan_seleksi_ai: ""
 };
@@ -70,21 +110,21 @@ let appState = {
 let scalpState = {
   updated_at: "-",
   updated_wib: "-",
-  tanggal: "-",
+  tanggal: initialScalpLock?.date || "-",
   session_code: "CLOSED",
   session_label: "MENUNGGU SESI BURSA",
-  daftar_scalping: []
+  daftar_scalping: initialScalpLock?.list || []
 };
 
 let investmentState = {
-  tanggal_bursa: "-",
+  tanggal_bursa: initialInvLock?.date || "-",
   updated_at: "-",
   shock_halt: false,
   macro_regime: "NORMAL",
   macro_risk_score: 3,
   ringkasan_strategi: "Seleksi saham berpotensi +50% hingga multibagger berbasis katalis akuisisi/backdoor, rights issue injeksi aset, dan pertumbuhan EPS.",
   katalis_berita_terdeteksi: [],
-  daftar_investment: []
+  daftar_investment: initialInvLock?.list || []
 };
 
 let newsState = {
@@ -212,6 +252,10 @@ function kalibrasiLevelTpsl(rawEntry, rawTp, rawSl, mode = "BPJS") {
 }
 
 function deteksiHitTpslKronologis(intraSeries, tp, sl, highToday = 0, lowToday = 0, fallbackStatus = "") {
+  const prevUpper = String(fallbackStatus || "").toUpperCase();
+  if (prevUpper === "HIT TP" || prevUpper === "KENA TP") return "HIT TP";
+  if (prevUpper === "HIT SL" || prevUpper === "KENA SL") return "HIT SL";
+
   if (Array.isArray(intraSeries) && intraSeries.length > 0) {
     for (const bar of intraSeries) {
       const bHigh = typeof bar === "object" && bar !== null
@@ -428,7 +472,7 @@ function getMergedLiveSignal(item, modeOverride = null) {
   if (!item || !item.ticker) return item;
   const tk = String(item.ticker).toUpperCase();
   const cached = clientLiveCache[tk];
-  const mode = modeOverride || item.strategyType || "BPJS";
+  const mode = String(modeOverride || item.strategyType || "BPJS").toUpperCase();
 
   const fbOpen = Number(item.harga_open || 0);
   const fbLive = Number(item.harga_live || item.harga_sekarang || 0);
@@ -436,7 +480,6 @@ function getMergedLiveSignal(item, modeOverride = null) {
   const cLive = Number(cached?.harga_live || 0);
 
   const openPx = cOpen > 0 ? cOpen : fbOpen;
-  // Prioritaskan prev_close resmi harian agar persentase tidak nyangkut ke hari kemarin
   const closePrev = Number(cached?.prev_close || item.prev_close || item.harga_close || 0);
   const livePx = cLive > 0 ? cLive : (fbLive > 0 ? fbLive : closePrev);
 
@@ -459,7 +502,6 @@ function getMergedLiveSignal(item, modeOverride = null) {
       }
     : null;
 
-  // Hitung persentase harian aktual: jangan pernah fallback ke persen kemarin saat sesi hari ini sudah berjalan
   const hasTodayQuote = cLive > 0 || openPx > 0 || (fbLive > 0 && Number(item.prev_close || 0) > 0);
   let persenLive = 0;
 
@@ -469,7 +511,7 @@ function getMergedLiveSignal(item, modeOverride = null) {
     persenLive = cached.persen_live;
   } else if (hasTodayQuote && livePx > 0 && closePrev > 0) {
     persenLive = Number((((livePx - closePrev) / closePrev) * 100).toFixed(2));
-  } else if (!isAfterMarketOpenTodayWIB()) {
+  } else if (!isAfterMarketOpenTodayWIB() || mode === "SCALPING") {
     persenLive = Number(item.persen_live ?? item.persen_harian ?? item.persen_naik ?? 0);
   } else {
     persenLive = 0;
@@ -506,14 +548,27 @@ function getMergedLiveSignal(item, modeOverride = null) {
   const lowCandidates = [livePx, openPx, Number(cached?.low_today || 0), Number(item.low_today || 0)].filter(v => v > 0);
   const lowPx = lowCandidates.length > 0 ? Math.min(...lowCandidates) : livePx;
 
-  let statusLiveTpsl = item.status_live_tpsl || "MENUNGGU SESI";
+  const latchKey = `${mode}_${tk}_${item.tanggal_call || getWIBDateStr()}`;
+  const existingLatch = latchedTpslStatus[latchKey] || "";
+
+  let statusLiveTpsl = existingLatch || item.status_live_tpsl || "MENUNGGU SESI";
   if (rawSinyalUpper === "WATCHLIST PAGI") {
     statusLiveTpsl = "WATCHLIST PAGI";
   } else if (rawSinyalUpper === "BATAL ORDERBOOK") {
     statusLiveTpsl = "BATAL ORDERBOOK";
-  } else if (hasLiveSessionData) {
+  } else if (hasLiveSessionData || existingLatch) {
     const defaultActive = isMarketOpenWIB() ? "LIVE MARKET" : "SESI AKTIF";
-    statusLiveTpsl = deteksiHitTpslKronologis(intraSeries, tp, sl, highPx, lowPx, defaultActive);
+    statusLiveTpsl = deteksiHitTpslKronologis(
+      intraSeries,
+      tp,
+      sl,
+      highPx,
+      lowPx,
+      existingLatch || item.status_live_tpsl || defaultActive
+    );
+    if (statusLiveTpsl === "HIT TP" || statusLiveTpsl === "HIT SL") {
+      latchedTpslStatus[latchKey] = statusLiveTpsl;
+    }
   }
 
   const histSeries = (Array.isArray(cached?.riwayat_harga) && cached.riwayat_harga.length >= 2)
@@ -522,19 +577,27 @@ function getMergedLiveSignal(item, modeOverride = null) {
 
   return {
     ...item,
+    strategyType: mode,
     prev_close: closePrev,
     max_beli_pagi: maxEntry,
+    area_beli_max: maxEntry,
+    area_akumulasi_max: maxEntry,
     target_tp: tp,
+    target_tp1: tp,
+    target_tp_50: tp,
     cut_loss: sl,
+    batas_invalidasi_sl: sl,
     skor_broksum: skorBroksum,
     skor_orderbook: skorOrderbook,
     skor_final: skorFinal,
     orderbook_metrics: obMetrics,
     harga_open: openPx > 0 ? openPx : null,
     harga_live: livePx,
+    harga_sekarang: livePx,
     high_today: highPx,
     low_today: lowPx,
     persen_live: persenLive,
+    persen_harian: persenLive,
     selisih_gap_persen: selisihGapPersen,
     status_gap: statusGap,
     status_live_tpsl: statusLiveTpsl,
@@ -544,104 +607,149 @@ function getMergedLiveSignal(item, modeOverride = null) {
   };
 }
 
+if (typeof window.getMergedLiveScalp !== "function") {
+  window.getMergedLiveScalp = function (item) {
+    return getMergedLiveSignal(item, "SCALPING");
+  };
+}
+
+/* ----------------- CORS-SAFE YAHOO FINANCE QUOTE FETCHER ----------------- */
+
+async function fetchYahooJsonViaCorsProxy(targetUrl) {
+  const proxies = [
+    {
+      name: "corsproxy",
+      buildUrl: (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+      unwrap: (data) => data
+    },
+    {
+      name: "allorigins_get",
+      buildUrl: (u) => `https://api.allorigins.win/get?url=${encodeURIComponent(u)}`,
+      unwrap: (data) => (data && typeof data.contents === "string" ? JSON.parse(data.contents) : null)
+    },
+    {
+      name: "codetabs",
+      buildUrl: (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
+      unwrap: (data) => data
+    }
+  ];
+
+  const now = Date.now();
+
+  for (const proxy of proxies) {
+    if ((proxyCooldownUntil[proxy.name] || 0) > now) continue;
+
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5500);
+      const res = await fetch(proxy.buildUrl(targetUrl), {
+        signal: ctrl.signal,
+        cache: "no-store"
+      });
+      clearTimeout(timer);
+
+      if (!res.ok) {
+        proxyCooldownUntil[proxy.name] = Date.now() + 90000;
+        continue;
+      }
+
+      const rawJson = await res.json();
+      const parsed = proxy.unwrap(rawJson);
+      if (parsed?.chart?.result?.[0]?.meta) {
+        return parsed;
+      }
+
+      proxyCooldownUntil[proxy.name] = Date.now() + 60000;
+    } catch (_) {
+      proxyCooldownUntil[proxy.name] = Date.now() + 90000;
+    }
+  }
+
+  return null;
+}
+
 async function fetchYahooQuoteClient(ticker) {
   const tk = String(ticker || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (!tk) return null;
 
-  const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${tk}.JK?interval=5m&range=1d&_=${Math.floor(Date.now() / 10000)}`;
-  const endpoints = yahooDirectBlocked
-    ? [`https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`]
-    : [targetUrl, `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`];
+  const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${tk}.JK?interval=5m&range=1d&_=${Math.floor(Date.now() / 15000)}`;
 
-  for (const endpoint of endpoints) {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      const res = await fetch(endpoint, { signal: ctrl.signal, cache: "no-store" });
-      clearTimeout(timer);
-      if (!res.ok) continue;
+  // Jangan pernah menembak query1.finance.yahoo.com langsung dari browser (pasti diblokir CORS)
+  const json = await fetchYahooJsonViaCorsProxy(targetUrl);
+  const result = json?.chart?.result?.[0];
+  const meta = result?.meta;
+  if (!meta) return null;
 
-      const json = await res.json();
-      const result = json?.chart?.result?.[0];
-      const meta = result?.meta;
-      if (!meta) continue;
+  const livePrice = Math.round(Number(meta.regularMarketPrice || 0));
+  const prevClose = Math.round(Number(meta.chartPreviousClose || meta.previousClose || 0));
+  const openPrice = Math.round(Number(meta.regularMarketOpen || 0));
+  const dayHigh = Math.round(Number(meta.regularMarketDayHigh || livePrice));
+  const dayLow = Math.round(Number(meta.regularMarketDayLow || livePrice));
 
-      const livePrice = Math.round(Number(meta.regularMarketPrice || 0));
-      const prevClose = Math.round(Number(meta.chartPreviousClose || meta.previousClose || 0));
-      const openPrice = Math.round(Number(meta.regularMarketOpen || 0));
-      const dayHigh = Math.round(Number(meta.regularMarketDayHigh || livePrice));
-      const dayLow = Math.round(Number(meta.regularMarketDayLow || livePrice));
+  if (livePrice <= 0) return null;
 
-      if (livePrice <= 0) continue;
+  const timestamps = Array.isArray(result.timestamp) ? result.timestamp : [];
+  const quoteBlock = result.indicators?.quote?.[0] || {};
+  const closes = Array.isArray(quoteBlock.close) ? quoteBlock.close : [];
+  const highs = Array.isArray(quoteBlock.high) ? quoteBlock.high : [];
+  const lows = Array.isArray(quoteBlock.low) ? quoteBlock.low : [];
 
-      const timestamps = Array.isArray(result.timestamp) ? result.timestamp : [];
-      const quoteBlock = result.indicators?.quote?.[0] || {};
-      const closes = Array.isArray(quoteBlock.close) ? quoteBlock.close : [];
-      const highs = Array.isArray(quoteBlock.high) ? quoteBlock.high : [];
-      const lows = Array.isArray(quoteBlock.low) ? quoteBlock.low : [];
-
-      const intraSeries = [];
-      for (let i = 0; i < timestamps.length; i++) {
-        const cVal = Math.round(Number(closes[i] || 0));
-        if (cVal > 0) {
-          const tsSec = Number(timestamps[i]);
-          intraSeries.push({
-            ts: tsSec,
-            time: new Date(tsSec * 1000).toLocaleTimeString("id-ID", {
-              timeZone: "Asia/Jakarta",
-              hour: "2-digit",
-              minute: "2-digit"
-            }),
-            price: cVal,
-            high: Math.round(Number(highs[i] || cVal)),
-            low: Math.round(Number(lows[i] || cVal))
-          });
-        }
-      }
-
-      const pct = prevClose > 0
-        ? Number((((livePrice - prevClose) / prevClose) * 100).toFixed(2))
-        : 0;
-
-      const feedTs = Number(meta.regularMarketTime || Math.floor(Date.now() / 1000));
-      const feedClock = new Date(feedTs * 1000).toLocaleTimeString("id-ID", {
-        timeZone: "Asia/Jakarta",
-        hour: "2-digit",
-        minute: "2-digit"
-      }) + " WIB";
-
-      return {
-        ticker: tk,
-        harga_live: livePrice,
-        prev_close: prevClose,
-        harga_open: openPrice > 0 ? openPrice : (intraSeries[0]?.price || 0),
-        high_today: dayHigh > 0 ? dayHigh : livePrice,
-        low_today: dayLow > 0 ? dayLow : livePrice,
-        persen_live: pct,
-        intraday_series: intraSeries,
-        feed_ts: feedTs,
-        feed_clock_wib: feedClock,
-        live_updated_wib: feedClock
-      };
-    } catch (_) {
-      if (endpoint === targetUrl) {
-        yahooDirectBlocked = true;
-      }
+  const intraSeries = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const cVal = Math.round(Number(closes[i] || 0));
+    if (cVal > 0) {
+      const tsSec = Number(timestamps[i]);
+      intraSeries.push({
+        ts: tsSec,
+        time: new Date(tsSec * 1000).toLocaleTimeString("id-ID", {
+          timeZone: "Asia/Jakarta",
+          hour: "2-digit",
+          minute: "2-digit"
+        }),
+        price: cVal,
+        high: Math.round(Number(highs[i] || cVal)),
+        low: Math.round(Number(lows[i] || cVal))
+      });
     }
   }
-  return null;
+
+  const pct = prevClose > 0
+    ? Number((((livePrice - prevClose) / prevClose) * 100).toFixed(2))
+    : 0;
+
+  const feedTs = Number(meta.regularMarketTime || Math.floor(Date.now() / 1000));
+  const feedClock = new Date(feedTs * 1000).toLocaleTimeString("id-ID", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit"
+  }) + " WIB";
+
+  return {
+    ticker: tk,
+    harga_live: livePrice,
+    prev_close: prevClose,
+    harga_open: openPrice > 0 ? openPrice : (intraSeries[0]?.price || 0),
+    high_today: dayHigh > 0 ? dayHigh : livePrice,
+    low_today: dayLow > 0 ? dayLow : livePrice,
+    persen_live: pct,
+    intraday_series: intraSeries,
+    feed_ts: feedTs,
+    feed_clock_wib: feedClock,
+    live_updated_wib: feedClock
+  };
 }
 
 async function sinkronkanLiveMarketClient(force = false) {
   if (!currentUser || !listenersStarted) return;
   if (isClientSyncRunning) return;
 
+  const marketOpen = isMarketOpenWIB();
   const now = Date.now();
-  const minInterval = isMarketOpenWIB() ? 12000 : 45000;
-  if (!force && initialClientSyncDone && now - lastClientSyncMs < minInterval) return;
+  const minInterval = marketOpen ? 15000 : 120000;
 
-  lastClientSyncMs = now;
-  initialClientSyncDone = true;
+  // Di luar jam bursa, cukup sinkron sekali di awal lalu andalkan data Firebase RTDB
+  if (!marketOpen && initialClientSyncDone && !force) return;
+  if (!force && initialClientSyncDone && now - lastClientSyncMs < minInterval) return;
 
   const tickerSet = new Set();
   (appState.daftar_sinyal || []).forEach(sig => {
@@ -654,7 +762,7 @@ async function sinkronkanLiveMarketClient(force = false) {
   });
   (scalpState.daftar_scalping || []).forEach(sc => {
     const tk = String(sc?.ticker || "").toUpperCase();
-    const px = Number(sc?.harga_sekarang || 0);
+    const px = Number(sc?.harga_sekarang || sc?.harga_live || sc?.harga_close || 0);
     if (tk) {
       tickerSet.add(tk);
       if (px > 0) rekamTickLokal(tk, px);
@@ -672,9 +780,12 @@ async function sinkronkanLiveMarketClient(force = false) {
   const tickers = Array.from(tickerSet);
   if (tickers.length === 0) return;
 
+  lastClientSyncMs = now;
+  initialClientSyncDone = true;
   isClientSyncRunning = true;
+
   try {
-    const batchSize = 6;
+    const batchSize = 3;
     let updatedAny = false;
 
     for (let i = 0; i < tickers.length; i += batchSize) {
@@ -687,6 +798,9 @@ async function sinkronkanLiveMarketClient(force = false) {
           updatedAny = true;
         }
       });
+      if (i + batchSize < tickers.length) {
+        await new Promise(r => setTimeout(r, 150));
+      }
     }
 
     if ((updatedAny || force) && !isUserTouchingRecently()) {
@@ -920,9 +1034,7 @@ function bangunPayloadChartDariState(ticker, stratHint = "") {
   }
 
   if ((hint === "SCALPING" || (!hint && !bpjsItem)) && scalpItem) {
-    const sc = typeof getMergedLiveScalp === "function" ? getMergedLiveScalp(scalpItem) : scalpItem;
-    const rawEntry = Number(sc.area_beli_max || sc.harga_sekarang || 0);
-    const cal = kalibrasiLevelTpsl(rawEntry, sc.target_tp1 || sc.target_tp, sc.cut_loss, "SCALPING");
+    const sc = getMergedLiveSignal(scalpItem, "SCALPING");
     return {
       ticker: tk,
       strategyType: "SCALPING",
@@ -932,9 +1044,9 @@ function bangunPayloadChartDariState(ticker, stratHint = "") {
       live: sc.harga_sekarang,
       open: sc.harga_open,
       pct: sc.persen_harian,
-      entry: cal.entry,
-      tp: cal.tp,
-      sl: cal.sl,
+      entry: sc.area_beli_max,
+      tp: sc.target_tp1,
+      sl: sc.cut_loss,
       reason: sc.catatan || "Momentum intraday & volume breakout.",
       subtitle: "Intraday Scalping • Level Entry, TP1 & SL",
       intradaySeries: sc.intraday_series,
@@ -1031,6 +1143,7 @@ function perbaruiModalChartLive() {
       cut_loss: activeModalChartMeta.sl,
       high_today: activeModalChartMeta.highToday,
       low_today: activeModalChartMeta.lowToday,
+      status_live_tpsl: activeModalChartMeta.statusLiveTpsl,
       intraday_series: activeModalChartMeta.intradaySeries
     },
     stratMode
@@ -1077,6 +1190,7 @@ function perbaruiModalChartLive() {
     Math.min(liveVal, Number(liveObj.low_today || liveVal)),
     liveObj.status_live_tpsl
   );
+  activeModalChartMeta.statusLiveTpsl = statusAktual;
   terapkanBadgeStatusModal(statusAktual, activeModalChartMeta.baseBadge);
 
   const subEl = document.getElementById("chart-modal-subtitle");
@@ -1124,6 +1238,7 @@ function bukaModalChart(sinyal) {
       skor_orderbook: sinyal.skor_orderbook,
       skor_final: sinyal.skor_final,
       orderbook_metrics: sinyal.orderbook_metrics,
+      status_live_tpsl: sinyal.status_live_tpsl,
       intraday_series: sinyal.intradaySeries,
       riwayat_harga: sinyal.series
     },
@@ -1305,6 +1420,7 @@ function bukaModalChart(sinyal) {
       sl,
       highToday: Number(merged.high_today || closePrice),
       lowToday: Number(merged.low_today || closePrice),
+      statusLiveTpsl: merged.status_live_tpsl,
       intradaySeries: intraRaw,
       baseBadge: badgeText,
       baseSubtitle,
@@ -1404,14 +1520,16 @@ function bukaModalChart(sinyal) {
       activeModalChartMeta.pct = m.persen_live;
       activeModalChartMeta.highToday = m.high_today;
       activeModalChartMeta.lowToday = m.low_today;
+      activeModalChartMeta.statusLiveTpsl = m.status_live_tpsl;
       activeModalChartMeta.intradaySeries = m.intraday_series;
-    } else if (modeStrat === "SCALPING" && rawScalp && typeof getMergedLiveScalp === "function") {
-      const m = getMergedLiveScalp(rawScalp);
+    } else if (modeStrat === "SCALPING" && rawScalp) {
+      const m = getMergedLiveSignal(rawScalp, "SCALPING");
       activeModalChartMeta.live = m.harga_sekarang;
       activeModalChartMeta.open = m.harga_open || activeModalChartMeta.open;
       activeModalChartMeta.pct = m.persen_harian;
       activeModalChartMeta.highToday = m.high_today;
       activeModalChartMeta.lowToday = m.low_today;
+      activeModalChartMeta.statusLiveTpsl = m.status_live_tpsl;
       activeModalChartMeta.intradaySeries = m.intraday_series;
     } else if (rawBpjs) {
       const m = getMergedLiveSignal(rawBpjs, "BPJS");
@@ -1421,14 +1539,16 @@ function bukaModalChart(sinyal) {
       activeModalChartMeta.pct = m.persen_live;
       activeModalChartMeta.highToday = m.high_today;
       activeModalChartMeta.lowToday = m.low_today;
+      activeModalChartMeta.statusLiveTpsl = m.status_live_tpsl;
       activeModalChartMeta.intradaySeries = m.intraday_series;
-    } else if (rawScalp && typeof getMergedLiveScalp === "function") {
-      const m = getMergedLiveScalp(rawScalp);
+    } else if (rawScalp) {
+      const m = getMergedLiveSignal(rawScalp, "SCALPING");
       activeModalChartMeta.live = m.harga_sekarang;
       activeModalChartMeta.open = m.harga_open || activeModalChartMeta.open;
       activeModalChartMeta.pct = m.persen_harian;
       activeModalChartMeta.highToday = m.high_today;
       activeModalChartMeta.lowToday = m.low_today;
+      activeModalChartMeta.statusLiveTpsl = m.status_live_tpsl;
       activeModalChartMeta.intradaySeries = m.intraday_series;
     } else if (rawInv) {
       const m = getMergedLiveSignal(rawInv, "INVESTMENT");
@@ -1437,6 +1557,7 @@ function bukaModalChart(sinyal) {
       activeModalChartMeta.pct = m.persen_live;
       activeModalChartMeta.highToday = m.high_today;
       activeModalChartMeta.lowToday = m.low_today;
+      activeModalChartMeta.statusLiveTpsl = m.status_live_tpsl;
       activeModalChartMeta.intradaySeries = m.intraday_series;
     }
     perbaruiModalChartLive();
@@ -1559,6 +1680,7 @@ function initPWAManager() {
   }
 
   window.addEventListener("beforeinstallprompt", (e) => {
+    if (isStandalonePWA()) return;
     e.preventDefault();
     deferredInstallPrompt = e;
     window.__deferredInstallPrompt = e;
@@ -1997,7 +2119,19 @@ function mulaiRealtimeDatabaseListeners(user) {
     const isFirst = !bpjsInitialLoaded;
     bpjsInitialLoaded = true;
     if (data) {
-      appState = data;
+      const incomingList = Array.isArray(data.daftar_sinyal) ? data.daftar_sinyal : [];
+      if (incomingList.length > 0) {
+        appState = { ...data, daftar_sinyal: incomingList };
+        saveSignalLock("bpjs", data.tanggal_bursa || getWIBDateStr(), incomingList);
+      } else if (data.shock_halt) {
+        appState = { ...data, daftar_sinyal: [] };
+      } else {
+        const locked = (Array.isArray(appState.daftar_sinyal) && appState.daftar_sinyal.length > 0)
+          ? appState.daftar_sinyal
+          : (loadSignalLock("bpjs")?.list || []);
+        appState = { ...appState, ...data, daftar_sinyal: locked };
+      }
+
       const runUpdate = () => {
         if (typeof perbaruiTampilanSinyal === "function") perbaruiTampilanSinyal();
         renderHistory();
@@ -2023,7 +2157,16 @@ function mulaiRealtimeDatabaseListeners(user) {
     const isFirst = !scalpInitialLoaded;
     scalpInitialLoaded = true;
     if (data) {
-      scalpState = data;
+      const incomingList = Array.isArray(data.daftar_scalping) ? data.daftar_scalping : [];
+      if (incomingList.length > 0) {
+        scalpState = { ...data, daftar_scalping: incomingList };
+        saveSignalLock("scalp", data.tanggal || getWIBDateStr(), incomingList);
+      } else {
+        const locked = (Array.isArray(scalpState.daftar_scalping) && scalpState.daftar_scalping.length > 0)
+          ? scalpState.daftar_scalping
+          : (loadSignalLock("scalp", data.tanggal || getWIBDateStr())?.list || []);
+        scalpState = { ...scalpState, ...data, daftar_scalping: locked };
+      }
     }
     const runUpdate = () => {
       if (typeof renderScalping === "function") renderScalping();
@@ -2049,7 +2192,18 @@ function mulaiRealtimeDatabaseListeners(user) {
     const isFirst = !invInitialLoaded;
     invInitialLoaded = true;
     if (data) {
-      investmentState = data;
+      const incomingList = Array.isArray(data.daftar_investment) ? data.daftar_investment : [];
+      if (incomingList.length > 0) {
+        investmentState = { ...data, daftar_investment: incomingList };
+        saveSignalLock("inv", data.tanggal_bursa || getWIBDateStr(), incomingList);
+      } else if (data.shock_halt) {
+        investmentState = { ...data, daftar_investment: [] };
+      } else {
+        const locked = (Array.isArray(investmentState.daftar_investment) && investmentState.daftar_investment.length > 0)
+          ? investmentState.daftar_investment
+          : (loadSignalLock("inv")?.list || []);
+        investmentState = { ...investmentState, ...data, daftar_investment: locked };
+      }
     }
     const runUpdate = () => {
       if (typeof renderInvestment === "function") renderInvestment();
@@ -2875,17 +3029,7 @@ function normalizeHistoryItems() {
     const tglScalp = scalpState.tanggal && scalpState.tanggal !== "-" ? scalpState.tanggal : getWIBDateStr();
     const jamScalp = scalpState.updated_wib && scalpState.updated_wib !== "-" ? scalpState.updated_wib : formatWaktuWIB(new Date().toISOString());
     scalpState.daftar_scalping.forEach(s => {
-      const merged = typeof getMergedLiveScalp === "function"
-        ? getMergedLiveScalp(s)
-        : getMergedLiveSignal({
-            ...s,
-            strategyType: "SCALPING",
-            prev_close: s.prev_close || s.harga_close,
-            harga_live: s.harga_sekarang,
-            max_beli_pagi: s.area_beli_max || s.harga_sekarang,
-            target_tp: s.target_tp1 || s.target_tp,
-            cut_loss: s.cut_loss
-          }, "SCALPING");
+      const merged = getMergedLiveSignal(s, "SCALPING");
       const liveHit = merged.status_live_tpsl === "HIT TP" ? "KENA TP" : merged.status_live_tpsl === "HIT SL" ? "KENA SL" : "";
       if (liveHit || merged.hasil) {
         const payload = {
