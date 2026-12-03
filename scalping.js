@@ -1,8 +1,40 @@
 /* =========================================================
    call you — STAR GROUP | Modul Radar Scalping (scalping.js)
-   Live Data Merger Scalping, Evaluasi Setup Intraday,
+   Live Data Merger Scalping, Persistent Lock, Evaluasi Setup Intraday,
    Rekomendasi Utama Scalping, Kartu Radar & Salin Sinyal
    ========================================================= */
+
+const SCALP_LOCK_STORAGE_KEY = "callyou_locked_scalping_v1";
+const SCALP_MAX_HOLD_MS = 3 * 24 * 60 * 60 * 1000; // Maksimal 3 hari (72 jam)
+const SCALP_CLOSED_RETENTION_MS = 12 * 60 * 60 * 1000; // Tampilkan status HIT TP/SL selama 12 jam
+let memoryLockedScalpMap = {};
+
+function bacaVaultScalping() {
+  try {
+    const raw = localStorage.getItem(SCALP_LOCK_STORAGE_KEY);
+    if (!raw) return { ...memoryLockedScalpMap };
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      memoryLockedScalpMap = parsed;
+      return { ...parsed };
+    }
+  } catch (e) {}
+  return { ...memoryLockedScalpMap };
+}
+
+function simpanVaultScalping(mapObj) {
+  memoryLockedScalpMap = { ...mapObj };
+  try {
+    localStorage.setItem(SCALP_LOCK_STORAGE_KEY, JSON.stringify(mapObj));
+  } catch (e) {}
+}
+
+function getPrioritasStatusScalp(statusStr) {
+  const up = String(statusStr || "").toUpperCase();
+  if (up === "HOT BREAKOUT") return 3;
+  if (up === "SCALP READY") return 2;
+  return 1;
+}
 
 function getMergedLiveScalp(s) {
   if (!s || !s.ticker) return s;
@@ -53,7 +85,7 @@ function getMergedLiveScalp(s) {
   const highPx = Math.max(livePx, Number(cached?.high_today || 0), Number(s.high_today || 0));
   const lowCandidates = [livePx, Number(cached?.low_today || 0), Number(s.low_today || 0)].filter(v => v > 0);
   const lowPx = lowCandidates.length > 0 ? Math.min(...lowCandidates) : livePx;
-  const statusLiveTpsl = deteksiHitTpslKronologis(
+  const detectedTpsl = deteksiHitTpslKronologis(
     intra,
     tp1,
     sl,
@@ -61,6 +93,10 @@ function getMergedLiveScalp(s) {
     lowPx,
     isMarketOpenWIB() ? "LIVE MARKET" : "SESI AKTIF"
   );
+
+  // Pertahankan status HIT TP / HIT SL jika sudah tercatat sebelumnya di vault
+  const lockedClosed = s.status_live_tpsl === "HIT TP" || s.status_live_tpsl === "HIT SL";
+  const statusLiveTpsl = lockedClosed ? s.status_live_tpsl : detectedTpsl;
 
   return {
     ...s,
@@ -79,6 +115,108 @@ function getMergedLiveScalp(s) {
     live_updated_wib: cached?.live_updated_wib || s.live_updated_wib || "",
     intraday_series: intra
   };
+}
+
+function sinkronisasiSinyalScalpingTerkunci(serverList = []) {
+  const now = Date.now();
+  const vault = bacaVaultScalping();
+  const safeServerList = Array.isArray(serverList) ? serverList : [];
+
+  // 1. Masukkan sinyal baru atau perbarui metrik sinyal yang sudah terkunci
+  safeServerList.forEach((rawItem) => {
+    const ticker = String(rawItem?.ticker || "").trim().toUpperCase();
+    if (!ticker) return;
+
+    const existing = vault[ticker];
+    // Jika setup lama sudah HIT TP/SL lebih dari 2 jam lalu dan muncul sinyal baru, izinkan reset setup
+    const allowResetClosed = existing?.closed_at_ms && (now - existing.closed_at_ms > 2 * 60 * 60 * 1000);
+    const basePrev = allowResetClosed ? null : existing;
+
+    const bestStatus = basePrev
+      ? (getPrioritasStatusScalp(rawItem.status_scalp) >= getPrioritasStatusScalp(basePrev.status_scalp)
+          ? rawItem.status_scalp
+          : basePrev.status_scalp)
+      : (rawItem.status_scalp || "SCALP READY");
+
+    vault[ticker] = {
+      ...(basePrev || {}),
+      ...rawItem,
+      ticker,
+      status_scalp: bestStatus,
+      // Kunci level Entry, TP1, TP2, SL dari call pertama agar tidak bergeser
+      area_beli_max: basePrev?.area_beli_max || rawItem.area_beli_max,
+      target_tp1: basePrev?.target_tp1 || rawItem.target_tp1,
+      target_tp2: basePrev?.target_tp2 || rawItem.target_tp2,
+      cut_loss: basePrev?.cut_loss || rawItem.cut_loss,
+      tanggal_call: basePrev?.tanggal_call || rawItem.tanggal_call || scalpState.tanggal || "-",
+      jam_call: basePrev?.jam_call || rawItem.jam_call || scalpState.updated_wib || "-",
+      locked_since_ms: basePrev?.locked_since_ms || now,
+      last_seen_server_ms: now,
+      is_locked_vault: true
+    };
+  });
+
+  // 2. Evaluasi seluruh sinyal terkunci terhadap harga live & TP/SL
+  const activeResults = [];
+  let hasVaultMutation = safeServerList.length > 0;
+
+  Object.keys(vault).forEach((ticker) => {
+    const baseItem = vault[ticker];
+    if (!baseItem || !baseItem.ticker) {
+      delete vault[ticker];
+      hasVaultMutation = true;
+      return;
+    }
+
+    const merged = getMergedLiveScalp(baseItem);
+    const liveStatus = String(merged.status_live_tpsl || "").toUpperCase();
+
+    if (liveStatus === "HIT TP" || liveStatus === "HIT SL") {
+      if (!baseItem.closed_at_ms) {
+        vault[ticker] = {
+          ...baseItem,
+          status_live_tpsl: liveStatus,
+          closed_at_ms: now
+        };
+        hasVaultMutation = true;
+      }
+      const closedAge = now - (vault[ticker].closed_at_ms || now);
+      if (closedAge > SCALP_CLOSED_RETENTION_MS) {
+        delete vault[ticker];
+        hasVaultMutation = true;
+        return;
+      }
+    } else {
+      const holdAge = now - (baseItem.locked_since_ms || now);
+      if (holdAge > SCALP_MAX_HOLD_MS) {
+        delete vault[ticker];
+        hasVaultMutation = true;
+        return;
+      }
+    }
+
+    merged.is_locked_vault = true;
+    merged.tanggal_call = baseItem.tanggal_call || merged.tanggal_call || "-";
+    merged.jam_call = baseItem.jam_call || merged.jam_call || "-";
+    activeResults.push(merged);
+  });
+
+  if (hasVaultMutation) {
+    simpanVaultScalping(vault);
+  }
+
+  // Urutkan berdasarkan skor kelayakan & lonjakan volume tertinggi
+  return activeResults.sort((a, b) => {
+    const evA = evaluasiKelayakanScalp(a).skor;
+    const evB = evaluasiKelayakanScalp(b).skor;
+    if (evB !== evA) return evB - evA;
+    return Number(b.lonjakan_volume || 0) - Number(a.lonjakan_volume || 0);
+  });
+}
+
+function getDaftarScalpingAktif() {
+  const listRaw = Array.isArray(scalpState.daftar_scalping) ? scalpState.daftar_scalping : [];
+  return sinkronisasiSinyalScalpingTerkunci(listRaw);
 }
 
 function evaluasiKelayakanScalp(s) {
@@ -260,6 +398,7 @@ function buatBarisWatchlistScalping(s, idx, isPriority = false) {
       <div class="${isOpenDetail ? 'px-4 sm:px-5 pb-4 pt-2 border-t border-stroke/70 bg-canvas/55 space-y-3 animate-card' : 'hidden'}">
         <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono">
           <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[#00D67E]">🔒 ${escapeHtmlAttr(itemCallDate)}</span>
             <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-200">${wrLabel}</span>
             <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-300">5m: <strong class="${m5Pct >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${m5Label}</strong></span>
             <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-300">Vol ${s.lonjakan_volume}x</span>
@@ -308,6 +447,7 @@ function renderRekomendasiScalping(listByPrice, animClass = "") {
   }
 
   const candidates = listByPrice
+    .filter(s => s.status_live_tpsl !== "HIT SL")
     .map(s => ({ item: s, eval: evaluasiKelayakanScalp(s) }))
     .filter(x => x.eval.layak)
     .sort((a, b) => b.eval.skor - a.eval.skor || (b.item.lonjakan_volume || 0) - (a.item.lonjakan_volume || 0))
@@ -344,9 +484,8 @@ function renderScalping(silentUpdate = false) {
 
   const animClass = !silentUpdate && !renderedOnceFlags.scalp ? " animate-card" : "";
   const isLive = scalpState.session_code === "SESI_1" || scalpState.session_code === "SESI_2";
-  const listRaw = Array.isArray(scalpState.daftar_scalping)
-    ? scalpState.daftar_scalping.map(getMergedLiveScalp)
-    : [];
+  const listServer = Array.isArray(scalpState.daftar_scalping) ? scalpState.daftar_scalping : [];
+  const mergedList = sinkronisasiSinyalScalpingTerkunci(listServer);
 
   if (badgeSession) {
     badgeSession.textContent = scalpState.session_label || "MENUNGGU SESI BURSA";
@@ -356,7 +495,7 @@ function renderScalping(silentUpdate = false) {
   }
 
   if (badgePill) {
-    badgePill.textContent = listRaw.length > 0 ? `${listRaw.length}` : (isLive ? "LIVE" : "STANDBY");
+    badgePill.textContent = mergedList.length > 0 ? `${mergedList.length}` : (isLive ? "LIVE" : "STANDBY");
   }
 
   if (navDot) {
@@ -373,14 +512,15 @@ function renderScalping(silentUpdate = false) {
 
   const callDate = scalpState.tanggal && scalpState.tanggal !== "-" ? scalpState.tanggal : "-";
   const callTime = scalpState.updated_wib && scalpState.updated_wib !== "-" ? scalpState.updated_wib : "-";
+  const lockNote = listServer.length === 0 && mergedList.length > 0 ? " • Terkunci" : "";
 
   if (updatedEl) {
     updatedEl.textContent = callTime !== "-"
-      ? `Call Signal: ${callDate} • ${callTime}`
-      : "Menunggu pemindaian sesi aktif...";
+      ? `Call Signal: ${callDate} • ${callTime}${lockNote}`
+      : (mergedList.length > 0 ? `Sinyal Terkunci (${mergedList.length} emiten)` : "Menunggu pemindaian sesi aktif...");
   }
 
-  const listByPrice = listRaw.filter(s => {
+  const listByPrice = mergedList.filter(s => {
     const harga = Number(s.harga_sekarang || 0);
     return maxHargaFilter === 0 || (harga > 0 && harga <= maxHargaFilter);
   });
@@ -413,9 +553,10 @@ function renderScalping(silentUpdate = false) {
 }
 
 function salinSinyalScalping(ticker) {
-  const raw = (scalpState.daftar_scalping || []).find(x => x.ticker === ticker);
-  if (!raw) return;
-  const s = getMergedLiveScalp(raw);
+  const cleanTicker = String(ticker || "").trim().toUpperCase();
+  const s = getDaftarScalpingAktif().find(x => String(x.ticker || "").toUpperCase() === cleanTicker);
+  if (!s) return;
+
   const ev = evaluasiKelayakanScalp(s);
   const tpPct = s.area_beli_max > 0 ? (((s.target_tp1 - s.area_beli_max) / s.area_beli_max) * 100).toFixed(2) : "0.00";
   const slPct = s.area_beli_max > 0 ? (((s.cut_loss - s.area_beli_max) / s.area_beli_max) * 100).toFixed(2) : "0.00";
@@ -430,5 +571,5 @@ function salinSinyalScalping(ticker) {
     `Catatan: ${s.catatan}`
   ].join("\n");
   navigator.clipboard.writeText(teks);
-  showToast(`Sinyal scalping ${ticker} disalin.`, "ok");
+  showToast(`Sinyal scalping ${s.ticker} disalin.`, "ok");
 }
