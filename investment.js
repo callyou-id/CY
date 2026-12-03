@@ -1,8 +1,141 @@
 /* =========================================================
    call you — STAR GROUP | Modul Investment +50% (investment.js)
    Seleksi Multibagger & Katalis Korporasi (Insider & Smart Money,
-   Akuisisi, Rights Issue, Pertumbuhan EPS), Kartu Kandidat, & Salin Plan
+   Akuisisi, Rights Issue, Pertumbuhan EPS), Persistent Lock, & Salin Plan
    ========================================================= */
+
+const INV_LOCK_STORAGE_KEY = "callyou_locked_investment_v1";
+const INV_MAX_HOLD_MS = 180 * 24 * 60 * 60 * 1000; // Maksimal 180 hari (6 bulan)
+const INV_CLOSED_RETENTION_MS = 24 * 60 * 60 * 1000; // Tampilkan status HIT TP/SL selama 24 jam
+let memoryLockedInvestmentMap = {};
+
+function bacaVaultInvestment() {
+  try {
+    const raw = localStorage.getItem(INV_LOCK_STORAGE_KEY);
+    if (!raw) return { ...memoryLockedInvestmentMap };
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      memoryLockedInvestmentMap = parsed;
+      return { ...parsed };
+    }
+  } catch (e) {}
+  return { ...memoryLockedInvestmentMap };
+}
+
+function simpanVaultInvestment(mapObj) {
+  memoryLockedInvestmentMap = { ...mapObj };
+  try {
+    localStorage.setItem(INV_LOCK_STORAGE_KEY, JSON.stringify(mapObj));
+  } catch (e) {}
+}
+
+function sinkronisasiKandidatInvestmentTerkunci(serverList = []) {
+  const now = Date.now();
+  const vault = bacaVaultInvestment();
+  const safeServerList = Array.isArray(serverList) ? serverList : [];
+
+  // 1. Masukkan atau perbarui kandidat valid dari server ke dalam vault terkunci
+  safeServerList.forEach((rawItem) => {
+    const ticker = String(rawItem?.ticker || "").trim().toUpperCase();
+    if (!ticker) return;
+
+    const existing = vault[ticker];
+    const wasHigh = String(existing?.status_kelayakan || "").toUpperCase().includes("HIGH");
+    const nowHigh = String(rawItem?.status_kelayakan || "").toUpperCase().includes("HIGH");
+
+    vault[ticker] = {
+      ...(existing || {}),
+      ...rawItem,
+      ticker,
+      status_kelayakan: (wasHigh || nowHigh)
+        ? (nowHigh ? rawItem.status_kelayakan : existing.status_kelayakan)
+        : (rawItem.status_kelayakan || existing?.status_kelayakan || "ACCUMULATE WATCH"),
+      tanggal_call: existing?.tanggal_call || rawItem.tanggal_call || investmentState.tanggal_bursa || "-",
+      jam_call: existing?.jam_call || rawItem.jam_call || formatWaktuWIB(investmentState.updated_at),
+      locked_since_ms: existing?.locked_since_ms || now,
+      last_seen_server_ms: now,
+      is_locked_vault: true
+    };
+  });
+
+  // 2. Evaluasi status hidup/mati tiap kandidat terkunci terhadap harga live & TP/SL
+  const activeResults = [];
+  let hasVaultMutation = safeServerList.length > 0;
+
+  Object.keys(vault).forEach((ticker) => {
+    const baseItem = vault[ticker];
+    if (!baseItem || !baseItem.ticker) {
+      delete vault[ticker];
+      hasVaultMutation = true;
+      return;
+    }
+
+    // Gabungkan dengan feed harga live terbaru dari app.js
+    const merged = typeof getMergedLiveSignal === "function"
+      ? getMergedLiveSignal(baseItem, "INVESTMENT")
+      : { ...baseItem };
+
+    const livePx = Number(merged.harga_live || merged.harga_close || 0);
+    const tp50 = Number(merged.target_tp_50 || 0);
+    const slPx = Number(merged.batas_invalidasi_sl || 0);
+
+    let liveStatus = String(merged.status_live_tpsl || baseItem.status_live_tpsl || "").toUpperCase();
+    if (liveStatus !== "HIT TP" && liveStatus !== "HIT SL" && livePx > 0) {
+      if (tp50 > 0 && livePx >= tp50) {
+        liveStatus = "HIT TP";
+      } else if (slPx > 0 && livePx <= slPx) {
+        liveStatus = "HIT SL";
+      }
+    }
+
+    if (liveStatus === "HIT TP" || liveStatus === "HIT SL") {
+      merged.status_live_tpsl = liveStatus;
+      if (!baseItem.closed_at_ms) {
+        vault[ticker] = {
+          ...baseItem,
+          status_live_tpsl: liveStatus,
+          closed_at_ms: now
+        };
+        hasVaultMutation = true;
+      }
+      const closedAge = now - (vault[ticker].closed_at_ms || now);
+      if (closedAge > INV_CLOSED_RETENTION_MS) {
+        delete vault[ticker];
+        hasVaultMutation = true;
+        return;
+      }
+    } else {
+      const holdAge = now - (baseItem.locked_since_ms || now);
+      if (holdAge > INV_MAX_HOLD_MS) {
+        delete vault[ticker];
+        hasVaultMutation = true;
+        return;
+      }
+    }
+
+    merged.is_locked_vault = true;
+    merged.tanggal_call = baseItem.tanggal_call || merged.tanggal_call || "-";
+    merged.jam_call = baseItem.jam_call || merged.jam_call || "-";
+    activeResults.push(merged);
+  });
+
+  if (hasVaultMutation) {
+    simpanVaultInvestment(vault);
+  }
+
+  // Urutkan: HIT TP / HIGH (+50%) di atas, lalu berdasarkan skor_multibagger tertinggi
+  return activeResults.sort((a, b) => {
+    const aHigh = String(a.status_kelayakan || "").toUpperCase().includes("HIGH") ? 1 : 0;
+    const bHigh = String(b.status_kelayakan || "").toUpperCase().includes("HIGH") ? 1 : 0;
+    if (bHigh !== aHigh) return bHigh - aHigh;
+    return Number(b.skor_multibagger || 0) - Number(a.skor_multibagger || 0);
+  });
+}
+
+function getDaftarInvestmentAktif() {
+  const listRaw = Array.isArray(investmentState.daftar_investment) ? investmentState.daftar_investment : [];
+  return sinkronisasiKandidatInvestmentTerkunci(listRaw);
+}
 
 function buatBarisWatchlistInvestment(item, idx) {
   const isHigh = String(item.status_kelayakan || "").toUpperCase().includes("HIGH");
@@ -125,6 +258,7 @@ function buatBarisWatchlistInvestment(item, idx) {
 
   const akumMin = formatAngkaLokal(item.area_akumulasi_min || item.harga_close);
   const akumMax = formatAngkaLokal(item.area_akumulasi_max || item.harga_close);
+  const callDateTag = item.tanggal_call && item.tanggal_call !== "-" ? `Call ${item.tanggal_call}` : "Locked";
 
   return `
     <div class="watchlist-row">
@@ -183,6 +317,7 @@ function buatBarisWatchlistInvestment(item, idx) {
       <div class="${isOpenDetail ? 'px-4 sm:px-5 pb-4 pt-2 border-t border-stroke/70 bg-canvas/55 space-y-3 animate-card' : 'hidden'}">
         <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono">
           <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[#00D67E]">🔒 ${escapeHtmlAttr(callDateTag)}</span>
             <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-200">${escapeHtmlAttr(item.label_pilar || "Katalis Korporasi")}</span>
             <span class="px-2 py-0.5 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[#00D67E]">+25%: ${formatIdr(item.target_tp_25)}</span>
             ${item.target_multibagger ? `<span class="px-2 py-0.5 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[#00E58B]">Multibagger: ${formatIdr(item.target_multibagger)}</span>` : ""}
@@ -232,13 +367,16 @@ function renderInvestment(silentUpdate = false) {
   if (!container) return;
 
   const animClass = !silentUpdate && !renderedOnceFlags.inv ? " animate-card" : "";
-  const listRaw = Array.isArray(investmentState.daftar_investment) ? investmentState.daftar_investment : [];
-  if (badgeEl) badgeEl.textContent = String(listRaw.length);
+  const listServer = Array.isArray(investmentState.daftar_investment) ? investmentState.daftar_investment : [];
+  const mergedList = sinkronisasiKandidatInvestmentTerkunci(listServer);
+
+  if (badgeEl) badgeEl.textContent = String(mergedList.length);
 
   if (tglEl) {
     const jamInv = formatWaktuWIB(investmentState.updated_at);
+    const lockNote = listServer.length === 0 && mergedList.length > 0 ? " • Terkunci" : "";
     tglEl.textContent = investmentState.tanggal_bursa && investmentState.tanggal_bursa !== "-"
-      ? `Acuan: ${investmentState.tanggal_bursa} • ${jamInv}`
+      ? `Acuan: ${investmentState.tanggal_bursa} • ${jamInv}${lockNote}`
       : "Acuan: -";
   }
 
@@ -265,8 +403,6 @@ function renderInvestment(silentUpdate = false) {
 
   const pilarFilter = pilarFilterEl?.value || "ALL";
   const statusFilter = document.getElementById("filter-inv-status")?.value || "ALL";
-
-  const mergedList = listRaw.map(rawItem => getMergedLiveSignal(rawItem, "INVESTMENT"));
 
   const filtered = mergedList.filter(item => {
     const harga = Number(item.harga_live || item.harga_close || 0);
@@ -333,9 +469,10 @@ function renderInvestment(silentUpdate = false) {
 }
 
 function salinPlanInvestment(ticker) {
-  const raw = (investmentState.daftar_investment || []).find(x => x.ticker === ticker);
-  if (!raw) return;
-  const item = getMergedLiveSignal(raw, "INVESTMENT");
+  const cleanTicker = String(ticker || "").trim().toUpperCase();
+  const item = getDaftarInvestmentAktif().find(x => String(x.ticker || "").toUpperCase() === cleanTicker);
+  if (!item) return;
+
   const insiderLine = item.insider_tokoh
     ? `Jejak Insider / Tokoh: ${item.insider_tokoh} (${item.insider_catatan || '-'})`
     : null;
@@ -353,5 +490,5 @@ function salinPlanInvestment(ticker) {
     `Risiko: ${item.risiko_utama || '-'}`
   ].join("\n");
   navigator.clipboard.writeText(teks);
-  showToast(`Plan Investment ${ticker} disalin.`, "ok");
+  showToast(`Plan Investment ${item.ticker} disalin.`, "ok");
 }
