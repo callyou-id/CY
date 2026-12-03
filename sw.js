@@ -3,18 +3,18 @@
    Auto-Update Cache untuk index.html, style.css & Modul JS
    ========================================================= */
 
-const CACHE_NAME = "callyou-stargroup-v3.4";
+const CACHE_NAME = "callyou-stargroup-v3.5-20261203b";
 
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
-  "./style.css?v=20261201",
+  "./style.css?v=20261203",
   "./app.js?v=20261203",
-  "./bpjs.js?v=20261201",
-  "./scalping.js?v=20261201",
-  "./investment.js?v=20261201",
+  "./bpjs.js?v=20261203",
+  "./scalping.js?v=20261203b",
+  "./investment.js?v=20261203b",
   "./manifest.json",
-  "Gemini_Generated_Image_agras3agras3agra.jpg"
+  "./Gemini_Generated_Image_agras3agras3agra.jpg"
 ];
 
 // 1. Install & langsung aktifkan versi baru tanpa menunggu tab ditutup
@@ -22,7 +22,11 @@ self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_ASSETS).catch(() => {});
+      return Promise.allSettled(
+        PRECACHE_ASSETS.map((assetUrl) =>
+          cache.add(new Request(assetUrl, { cache: "no-cache" }))
+        )
+      );
     })
   );
 });
@@ -50,9 +54,9 @@ self.addEventListener("activate", (event) => {
 });
 
 // 4. Fetch Strategy:
-// - Lewati sw.js, Firebase, Auth, CDN eksternal, & API harga pasar live
+// - Lewati sw.js, origin eksternal (Firebase, Auth, CDN, API pasar live)
 // - Network-First (no-cache) untuk file utama (.html, .css, .js, manifest.json)
-// - Cache-First untuk aset statis (logo, ikon, gambar)
+// - Cache-First untuk aset statis lokal (logo, ikon, gambar)
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
@@ -64,18 +68,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Jangan intercept koneksi Firebase, Auth, CDN, atau API data pasar real-time
-  if (
-    url.hostname.includes("firebaseio.com") ||
-    url.hostname.includes("firebaseapp.com") ||
-    url.hostname.includes("googleapis.com") ||
-    url.hostname.includes("gstatic.com") ||
-    url.hostname.includes("tailwindcss.com") ||
-    url.hostname.includes("unpkg.com") ||
-    url.hostname.includes("finance.yahoo.com") ||
-    url.hostname.includes("tradingview.com") ||
-    url.hostname.includes("indexalpha.id")
-  ) {
+  // Jangan intercept request lintas-origin (Firebase, Google Auth/Fonts, CDN, API pasar live)
+  if (url.origin !== self.location.origin) {
     return;
   }
 
@@ -99,20 +93,21 @@ self.addEventListener("fetch", (event) => {
         })
         .catch(() =>
           caches
-            .match(req, { ignoreSearch: true })
+            .match(req)
+            .then((exactCached) => exactCached || caches.match(req, { ignoreSearch: true }))
             .then((cached) => cached || caches.match("./index.html"))
         )
     );
     return;
   }
 
-  // Cache-First untuk logo & gambar statis
+  // Cache-First untuk logo & gambar statis lokal
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then((cached) => {
       if (cached) return cached;
       return fetch(req)
         .then((networkRes) => {
-          if (networkRes && networkRes.status === 200 && url.origin === self.location.origin) {
+          if (networkRes && networkRes.status === 200) {
             const copy = networkRes.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
           }
