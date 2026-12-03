@@ -4,8 +4,41 @@
    Funnel Penyaringan Pasar, & Salin Plan BPJS
    ========================================================= */
 
+function escapeHtmlTextSafe(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function salinTeksKeClipboardSafe(teks) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    return navigator.clipboard.writeText(teks).catch(() => fallbackCopyText(teks));
+  }
+  fallbackCopyText(teks);
+  return Promise.resolve();
+}
+
+function fallbackCopyText(teks) {
+  const ta = document.createElement("textarea");
+  ta.value = teks;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } catch (_) {}
+  document.body.removeChild(ta);
+}
+
 function evaluasiKelayakanBPJS(item) {
-  const wrStat = getStatistikWinrateEmiten(item.ticker);
+  const wrStat = typeof getStatistikWinrateEmiten === "function"
+    ? getStatistikWinrateEmiten(item.ticker)
+    : { hasHistory: false, winrate: 0, tp: 0, total: 0 };
   const isAvoid = String(item.sinyal || "").toUpperCase() === "AVOID";
 
   let ptsWinrate = 24;
@@ -66,20 +99,21 @@ function perbaruiTampilanSinyal() {
 function salinPlanEmiten(ticker) {
   const rawItem = (appState.daftar_sinyal || []).find(s => s.ticker === ticker);
   if (!rawItem) return;
-  const item = getMergedLiveSignal(rawItem, "BPJS");
+  const item = typeof getMergedLiveSignal === "function" ? getMergedLiveSignal(rawItem, "BPJS") : rawItem;
   const tanggalCall = item.tanggal_call || appState.tanggal_bursa || "-";
   const jamCall = formatWaktuWIB(appState.updated_at);
   const ev = evaluasiKelayakanBPJS(item);
+  const statusLive = String(item.status_live_tpsl || "MENUNGGU SESI").toUpperCase();
   const tpPct = item.max_beli_pagi > 0 ? (((item.target_tp - item.max_beli_pagi) / item.max_beli_pagi) * 100).toFixed(2) : "0.00";
   const slPct = item.max_beli_pagi > 0 ? (((item.cut_loss - item.max_beli_pagi) / item.max_beli_pagi) * 100).toFixed(2) : "0.00";
   const openLine = item.harga_open > 0
-    ? `Open 09:00 WIB: ${formatIdr(item.harga_open)} (${item.status_gap} • Gap ${item.selisih_gap_persen >= 0 ? '+' : ''}${item.selisih_gap_persen}%)`
+    ? `Open 09:00 WIB: ${formatIdr(item.harga_open)} (${item.status_gap} • Gap ${item.selisih_gap_persen >= 0 ? "+" : ""}${item.selisih_gap_persen}%)`
     : `Open 09:00 WIB: Menunggu Sesi Buka`;
 
   const teks = [
     `call you — STAR GROUP`,
     `Tanggal Call: ${tanggalCall} (${jamCall})`,
-    `Emiten: ${item.ticker} (${item.sinyal} • ${item.status_live_tpsl} • Skor ${ev.skor}/100)`,
+    `Emiten: ${item.ticker} (${item.sinyal} • ${statusLive} • Skor ${ev.skor}/100)`,
     `Status Akumulasi: ${item.status_bandar} (Dominasi Top 3: ${item.dominasi_top3}%)`,
     `Close / Avg Bandar: ${formatIdr(item.harga_close)} / Rp ${item.buy_avg_bandar}`,
     openLine,
@@ -89,7 +123,8 @@ function salinPlanEmiten(ticker) {
     `Analisis: ${item.alasan}`,
     `Disclaimer: "Kita akan kaya bersama" — Jika TP bersyukur, jika SL disiplin risiko & jangan menghina kami.`
   ].join("\n");
-  navigator.clipboard.writeText(teks);
+
+  salinTeksKeClipboardSafe(teks);
   showToast(`Rencana trading ${ticker} disalin.`, "ok");
 }
 
@@ -100,34 +135,41 @@ function salinSemuaValid() {
   }
   const validList = (appState.daftar_sinyal || [])
     .filter(s => s.sinyal === "VALID BPJS" || s.sinyal === "WATCHLIST")
-    .map(s => getMergedLiveSignal(s, "BPJS"));
+    .map(s => (typeof getMergedLiveSignal === "function" ? getMergedLiveSignal(s, "BPJS") : s));
   if (validList.length === 0) {
     showToast("Belum ada sinyal Valid atau Watchlist untuk disalin.", "err");
     return;
   }
   const header = `WATCHLIST EKSEKUSI 09:00 WIB — call you | STAR GROUP (Call ${appState.tanggal_bursa})\n\n`;
-  const body = validList.map(i =>
-    `${i.ticker} [${i.sinyal} • ${i.status_live_tpsl}] | Max Beli: ${i.max_beli_pagi} | TP: ${i.target_tp} | SL: ${i.cut_loss} | Dom Top 3: ${i.dominasi_top3}%`
-  ).join("\n");
-  navigator.clipboard.writeText(header + body);
+  const body = validList.map(i => {
+    const statusLive = String(i.status_live_tpsl || "MENUNGGU SESI").toUpperCase();
+    return `${i.ticker} [${i.sinyal} • ${statusLive}] | Max Beli: ${i.max_beli_pagi} | TP: ${i.target_tp} | SL: ${i.cut_loss} | Dom Top 3: ${i.dominasi_top3}%`;
+  }).join("\n");
+
+  salinTeksKeClipboardSafe(header + body);
   showToast(`${validList.length} sinyal berhasil disalin.`, "ok");
 }
 
 function cekGapOpen() {
-  sinkronkanLiveMarketClient(true);
+  if (typeof sinkronkanLiveMarketClient === "function") {
+    sinkronkanLiveMarketClient(true);
+  }
   showToast("Menyinkronkan harga pembukaan 09:00 WIB dari Firebase...", "info");
 }
 
 function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
-  const item = getMergedLiveSignal(rawItem, "BPJS");
-  const isValid = item.sinyal === "VALID BPJS";
-  const isWatch = item.sinyal === "WATCHLIST" || item.sinyal === "WATCHLIST PAGI";
-  const isAvoid = item.sinyal === "AVOID" || item.sinyal === "BATAL ORDERBOOK" || item.sinyal === "LEWATI GAP";
-  const isHitTp = item.status_live_tpsl === "HIT TP";
-  const isHitSl = item.status_live_tpsl === "HIT SL";
+  const item = typeof getMergedLiveSignal === "function" ? getMergedLiveSignal(rawItem, "BPJS") : rawItem;
+  const sinyalUpper = String(item.sinyal || "").toUpperCase();
+  const statusLiveUpper = String(item.status_live_tpsl || "MENUNGGU SESI").toUpperCase();
+
+  const isValid = sinyalUpper === "VALID BPJS";
+  const isWatch = sinyalUpper === "WATCHLIST" || sinyalUpper === "WATCHLIST PAGI";
+  const isAvoid = sinyalUpper === "AVOID" || sinyalUpper === "BATAL ORDERBOOK" || sinyalUpper === "LEWATI GAP";
+  const isHitTp = statusLiveUpper === "HIT TP";
+  const isHitSl = statusLiveUpper === "HIT SL";
 
   const ev = evaluasiKelayakanBPJS(item);
-  const obInfo = getOrderBookBadgeInfo(item);
+  const obInfo = typeof getOrderBookBadgeInfo === "function" ? getOrderBookBadgeInfo(item) : { badgeText: "" };
   const rowKey = `${isPriority ? "rec" : "main"}_${item.ticker}`;
   const chartKey = `bpjs_${rowKey}_${idx}`;
   const isOpenDetail = expandedCards.has(rowKey);
@@ -140,17 +182,23 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
 
   const isUp = displayPct > 0;
   const isDown = displayPct < 0;
-  const priceTrendColor = isHitSl || isDown ? "text-rose-400" : isUp || isHitTp ? "text-[#00D67E]" : "text-slate-400";
-  const arrowIcon = isHitSl || isDown ? "▼" : isUp || isHitTp ? "▲" : "";
+  const priceTrendColor = isHitSl || isDown
+    ? "text-rose-400"
+    : isHitTp || isUp
+    ? "text-[#00D67E]"
+    : "text-slate-400";
+  const arrowIcon = isHitSl || isDown ? "▼" : isHitTp || isUp ? "▲" : "";
 
-  const pillClass = isHitSl || isAvoid
+  const pillClass = isHitTp
+    ? "watchlist-pill bg-[#0D2B20] text-[#00E58B] border border-[#00D67E]/50"
+    : isHitSl || isAvoid
     ? "watchlist-pill watchlist-pill-risk"
     : isWatch
     ? "watchlist-pill watchlist-pill-warn"
     : "watchlist-pill";
 
   const pillLabel = isHitTp
-    ? "⚡ HIT TP"
+    ? "✓ HIT TP"
     : isHitSl
     ? "✕ HIT SL"
     : isPriority
@@ -159,7 +207,7 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
     ? `⚡ BUY • ${ev.skor}`
     : isWatch
     ? `WATCH • ${ev.skor}`
-    : `${item.sinyal}`;
+    : `${escapeHtmlTextSafe(item.sinyal)}`;
 
   const logoHtml = typeof renderLogoEmiten === "function"
     ? renderLogoEmiten(item.ticker, "md")
@@ -171,7 +219,7 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
 
   const series = item.riwayat_harga || null;
   const intradaySeries = item.intraday_series || null;
-  const chartTone = isHitSl || isAvoid || displayPct < 0 ? "rose" : isWatch ? "amber" : "mint";
+  const chartTone = isHitSl || isAvoid || displayPct < 0 ? "rose" : isWatch && !isHitTp ? "amber" : "mint";
 
   const sparklineHtml = typeof buatWatchlistSparklineSVG === "function"
     ? buatWatchlistSparklineSVG(chartKey, {
@@ -185,7 +233,7 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
           ticker: item.ticker,
           strategyType: "BPJS",
           sinyal: item.sinyal,
-          badge: isValid ? "BUY" : item.sinyal,
+          badge: isHitTp ? "HIT TP" : isHitSl ? "HIT SL" : (isValid ? "BUY" : item.sinyal),
           subtitle: `${item.status_bandar || "Akumulasi Bandar"} • Dom Top 3: ${item.dominasi_top3}%`,
           close: item.harga_close,
           live: livePx,
@@ -213,16 +261,28 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
   let gapBadgeText = "MENUNGGU 09:00";
   let gapDescText = "Otomatis terisi saat pembukaan bursa 09:00 WIB.";
 
-  if (openPx > 0 || livePx !== closePrev) {
-    const gapPctStr = `${item.selisih_gap_persen >= 0 ? "+" : ""}${item.selisih_gap_persen}%`;
-    if (item.status_gap === "LAYAK BELI" || openPx === 0) {
-      gapBadgeClass = isHitSl
-        ? "bg-rose-500/15 text-rose-400 border-rose-500/40"
-        : "bg-[#0D2B20] text-[#00D67E] border-[#1B4B39]";
-      gapBadgeText = isHitTp ? "HIT TP ✓" : isHitSl ? "HIT SL ✕" : (openPx > 0 ? "LAYAK BELI" : "LIVE TRACKING");
+  if (isHitTp || isHitSl || openPx > 0 || livePx !== closePrev) {
+    const gapPctVal = Number(item.selisih_gap_persen || 0);
+    const gapPctStr = `${gapPctVal >= 0 ? "+" : ""}${gapPctVal}%`;
+
+    if (isHitTp) {
+      gapBadgeClass = "bg-[#0D2B20] text-[#00E58B] border-[#00D67E]/50";
+      gapBadgeText = "HIT TP ✓";
       gapDescText = openPx > 0
-        ? `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) • Live: ${formatIdr(livePx)} (${item.status_live_tpsl})`
-        : `Harga Live: ${formatIdr(livePx)} (${formatPersenDinamis(displayPct)}) • ${item.status_live_tpsl}`;
+        ? `Target Profit Tercapai • Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) • Live: ${formatIdr(livePx)}`
+        : `Target Profit Tercapai • Harga Terakhir: ${formatIdr(livePx)} (${formatPersenDinamis(displayPct)})`;
+    } else if (isHitSl) {
+      gapBadgeClass = "bg-rose-500/15 text-rose-400 border-rose-500/40";
+      gapBadgeText = "HIT SL ✕";
+      gapDescText = openPx > 0
+        ? `Batas Cut Loss Tersentuh • Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) • Live: ${formatIdr(livePx)}`
+        : `Batas Cut Loss Tersentuh • Harga Terakhir: ${formatIdr(livePx)} (${formatPersenDinamis(displayPct)})`;
+    } else if (item.status_gap === "LAYAK BELI" || openPx === 0) {
+      gapBadgeClass = "bg-[#0D2B20] text-[#00D67E] border-[#1B4B39]";
+      gapBadgeText = openPx > 0 ? "LAYAK BELI" : "LIVE TRACKING";
+      gapDescText = openPx > 0
+        ? `Open 09:00: ${formatIdr(openPx)} (Gap ${gapPctStr}) • Live: ${formatIdr(livePx)} (${statusLiveUpper})`
+        : `Harga Live: ${formatIdr(livePx)} (${formatPersenDinamis(displayPct)}) • ${statusLiveUpper}`;
     } else {
       gapBadgeClass = "bg-rose-500/15 text-rose-400 border-rose-500/40";
       gapBadgeText = "LEWATI GAP";
@@ -232,18 +292,24 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
 
   const buyersHtml = (item.top_buyers || []).map(b => `
     <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
-      <span class="font-mono font-bold text-[#00D67E]">${b.kode} <span class="text-slate-400 font-normal">@${b.buy_avg} (${b.avg_order_juta || 0}jt)</span></span>
+      <span class="font-mono font-bold text-[#00D67E]">${escapeHtmlTextSafe(b.kode)} <span class="text-slate-400 font-normal">@${b.buy_avg} (${b.avg_order_juta || 0}jt)</span></span>
       <span class="font-mono text-slate-200">+${b.net_miliar}M</span>
     </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
 
   const sellersHtml = (item.top_sellers || []).map(s => `
     <div class="flex justify-between items-center text-[11px] py-1.5 border-b border-stroke/60 last:border-0">
-      <span class="font-mono font-bold text-rose-400">${s.kode}</span>
+      <span class="font-mono font-bold text-rose-400">${escapeHtmlTextSafe(s.kode)}</span>
       <span class="font-mono text-slate-300">${s.net_miliar}M</span>
     </div>`).join("") || `<p class="text-[11px] text-slate-500 py-2">-</p>`;
 
+  const rowBorderAccent = isHitTp
+    ? "border-l-2 border-l-[#00D67E]"
+    : isHitSl
+    ? "border-l-2 border-l-rose-500"
+    : "";
+
   return `
-    <div class="watchlist-row">
+    <div class="watchlist-row ${rowBorderAccent}">
       <!-- Baris Utama Gaya Watchlist (3 Kolom: Emiten + Sparkline + Harga & Perubahan) -->
       <div onclick="toggleDetailEmiten('${escapeHtmlAttr(rowKey)}')" class="watchlist-row-main">
         <!-- Kolom Kiri: Logo Bulat + Ticker + Pill + Nama Perusahaan -->
@@ -295,7 +361,7 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
       </div>
 
       <!-- Panel Detail Expandable (Broksum, Cek Gap Open, Analisis & Tombol Aksi) -->
-      <div class="${isOpenDetail ? 'px-4 sm:px-5 pb-4 pt-2 border-t border-stroke/70 bg-canvas/55 space-y-3 animate-card' : 'hidden'}">
+      <div class="${isOpenDetail ? "px-4 sm:px-5 pb-4 pt-2 border-t border-stroke/70 bg-canvas/55 space-y-3 animate-card" : "hidden"}">
         <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-200">${wrText}</span>
@@ -303,20 +369,20 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
             <span class="px-2 py-0.5 rounded-full bg-elevated border border-stroke text-slate-300">Avg Bandar: ${item.buy_avg_bandar}</span>
             ${obInfo.badgeText ? `<span class="px-2 py-0.5 rounded-full bg-[#0D2B20] border border-[#1B4B39] text-[#00D67E]">${escapeHtmlAttr(obInfo.badgeText)}</span>` : ""}
           </div>
-          <span class="text-[10px] text-slate-400">Call: ${tanggalCall} • ${jamUpdateWIB}</span>
+          <span class="text-[10px] text-slate-400">Call: ${escapeHtmlTextSafe(tanggalCall)} • ${escapeHtmlTextSafe(jamUpdateWIB)}</span>
         </div>
 
         <div class="bg-surface border border-stroke rounded-xl px-3.5 py-2.5">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-[11px] font-semibold text-slate-200">Open 09:00 WIB:</span>
-              <strong class="text-xs font-mono ${openPx > 0 ? 'text-white' : 'text-slate-400'}">${openPx > 0 ? formatIdr(openPx) : '-'}</strong>
+              <strong class="text-xs font-mono ${openPx > 0 ? "text-white" : "text-slate-400"}">${openPx > 0 ? formatIdr(openPx) : "-"}</strong>
             </div>
             <span class="text-[10px] font-mono px-2.5 py-0.5 rounded-full border font-bold shrink-0 ${gapBadgeClass}">
               ${gapBadgeText}
             </span>
           </div>
-          <p class="text-[11px] font-mono ${openPx > 0 ? (item.status_gap === 'LAYAK BELI' && !isHitSl ? 'text-[#00D67E]' : 'text-rose-400') : 'text-slate-400'} mt-1">
+          <p class="text-[11px] font-mono ${isHitTp ? "text-[#00E58B]" : isHitSl ? "text-rose-400" : openPx > 0 ? (item.status_gap === "LAYAK BELI" ? "text-[#00D67E]" : "text-rose-400") : "text-slate-400"} mt-1">
             ${gapDescText}
           </p>
         </div>
@@ -334,16 +400,16 @@ function buatBarisWatchlistBPJS(rawItem, idx, isPriority = false) {
 
         <div class="bg-surface border border-stroke px-3.5 py-3 rounded-xl">
           <span class="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block mb-0.5">Analisis Bandar & Teknikal</span>
-          <p class="text-xs text-slate-200 leading-relaxed">${item.alasan}</p>
+          <p class="text-xs text-slate-200 leading-relaxed">${escapeHtmlTextSafe(item.alasan)}</p>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-          <button type="button" onclick="salinPlanEmiten('${item.ticker}')" class="bg-[#00D67E] hover:bg-[#00E889] text-[#05140E] font-extrabold px-4 py-1.5 rounded-full transition active:scale-95">
-            Salin Plan ${item.ticker}
+          <button type="button" onclick="salinPlanEmiten('${escapeHtmlAttr(item.ticker)}')" class="bg-[#00D67E] hover:bg-[#00E889] text-[#05140E] font-extrabold px-4 py-1.5 rounded-full transition active:scale-95">
+            Salin Plan ${escapeHtmlTextSafe(item.ticker)}
           </button>
           <div class="flex items-center gap-3 font-mono text-[11px]">
             <button type="button" onclick="bukaModalChartByKey('${escapeHtmlAttr(chartKey)}')" class="text-[#00D67E] font-bold hover:underline">Buka Garis TP/SL ⤢</button>
-            <a href="https://www.tradingview.com/chart/?symbol=IDX:${item.ticker}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">TradingView ↗</a>
+            <a href="https://www.tradingview.com/chart/?symbol=IDX:${encodeURIComponent(item.ticker)}" target="_blank" rel="noopener" class="text-slate-300 hover:text-[#00D67E] hover:underline">TradingView ↗</a>
           </div>
         </div>
       </div>
@@ -370,7 +436,10 @@ function renderRekomendasiBPJS(listByPrice, animClass = "") {
   }
 
   const candidates = listByPrice
-    .map(item => ({ item: getMergedLiveSignal(item, "BPJS"), eval: evaluasiKelayakanBPJS(item) }))
+    .map(item => ({
+      item: typeof getMergedLiveSignal === "function" ? getMergedLiveSignal(item, "BPJS") : item,
+      eval: evaluasiKelayakanBPJS(item)
+    }))
     .filter(x => x.eval.layak)
     .sort((a, b) => b.eval.skor - a.eval.skor || (b.item.dominasi_top3 || 0) - (a.item.dominasi_top3 || 0))
     .slice(0, 2);
@@ -416,9 +485,9 @@ function renderKartu(silentUpdate = false) {
         <span class="inline-block px-3 py-1 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30 text-xs font-mono font-bold">
           ENTRY PAGI DINONAKTIFKAN SEMENTARA
         </span>
-        <h3 class="text-base font-bold text-white">${newsState.headline_utama || appState.shock_headline || "Terdeteksi Guncangan Ekonomi / Pasar"}</h3>
+        <h3 class="text-base font-bold text-white">${escapeHtmlTextSafe(newsState.headline_utama || appState.shock_headline || "Terdeteksi Guncangan Ekonomi / Pasar")}</h3>
         <p class="text-xs text-slate-300 max-w-lg mx-auto leading-relaxed">
-          ${newsState.ringkasan_makro || appState.shock_reason || "Sistem proteksi makro menahan sinyal beli."}
+          ${escapeHtmlTextSafe(newsState.ringkasan_makro || appState.shock_reason || "Sistem proteksi makro menahan sinyal beli.")}
         </p>
         <div class="pt-2">
           <button type="button" onclick="gantiMenu('berita')" class="bg-elevated hover:bg-stroke border border-stroke text-white text-xs font-semibold px-4 py-2 rounded-full transition">
@@ -477,7 +546,7 @@ function renderFunnel() {
       : "";
 
     return `
-      <tr class="${s.dipilih_ai ? 'bg-[#0D2B20]/40' : ''}">
+      <tr class="${s.dipilih_ai ? "bg-[#0D2B20]/40" : ""}">
         <td class="py-2.5 px-4">
           <div class="flex items-center gap-2.5">
             ${logoMini}
@@ -487,8 +556,8 @@ function renderFunnel() {
             </div>
           </div>
         </td>
-        <td class="py-2.5 px-4 text-slate-300">${s.harga_close || '-'}</td>
-        <td class="py-2.5 px-4 ${s.persen_naik >= 0 ? 'text-[#00D67E]' : 'text-rose-400'}">${s.persen_naik >= 0 ? '+' : ''}${s.persen_naik}%</td>
+        <td class="py-2.5 px-4 text-slate-300">${s.harga_close || "-"}</td>
+        <td class="py-2.5 px-4 ${s.persen_naik >= 0 ? "text-[#00D67E]" : "text-rose-400"}">${s.persen_naik >= 0 ? "+" : ""}${s.persen_naik}%</td>
         <td class="py-2.5 px-4 text-slate-300">${s.nilai_transaksi_miliar}M</td>
         <td class="py-2.5 px-4">
           ${s.dipilih_ai
