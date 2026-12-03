@@ -17,6 +17,18 @@
     .hidden {
       display: none !important;
     }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    .pct-up {
+      color: #00D67E !important;
+    }
+    .pct-down {
+      color: #FB7185 !important;
+    }
+    .pct-flat {
+      color: #94A3B8 !important;
+    }
   </style>
 
   <!-- PWA Manifest, Favicon & Mobile Web App Meta -->
@@ -93,7 +105,7 @@
       };
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=20261203" />
+  <link rel="stylesheet" href="./style.css?v=20261204" />
 
   <!-- Firebase Compat SDK (Auth + Realtime Database) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" onerror="window.__scriptLoadErrors.push('firebase-app')"></script>
@@ -266,7 +278,7 @@
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
-          <span id="clock-wib" class="hidden sm:inline-block font-mono text-xs text-slate-300 bg-surface border border-stroke px-2.5 py-1.5 rounded-full">--:-- WIB</span>
+          <span id="clock-wib" class="hidden sm:inline-block font-mono text-xs text-slate-300 bg-surface border border-stroke px-2.5 py-1.5 rounded-full tabular-nums">--:-- WIB</span>
 
           <button type="button" onclick="triggerInstallPWA()" class="pwa-install-only inline-flex items-center gap-1.5 bg-surface hover:bg-elevated border border-stroke text-slate-200 text-xs font-semibold px-3 py-2 rounded-full transition active:scale-95">
             <svg class="w-3.5 h-3.5 text-[#00D67E] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -381,21 +393,21 @@
             <div class="bg-surface border border-stroke rounded-2xl p-3.5">
               <span class="text-[11px] font-medium text-slate-400 block">Status Sinyal</span>
               <div class="flex items-baseline justify-between mt-1">
-                <span id="stat-valid" class="text-lg sm:text-2xl font-mono font-bold text-[#00D67E]">0</span>
+                <span id="stat-valid" class="text-lg sm:text-2xl font-mono font-bold text-[#00D67E] tabular-nums">0</span>
                 <span id="stat-valid-sub" class="text-[10px] font-mono text-slate-400">Siap 09:00</span>
               </div>
             </div>
             <div class="bg-surface border border-stroke rounded-2xl p-3.5">
               <span class="text-[11px] font-medium text-slate-400 block">Dominasi Bandar</span>
               <div class="flex items-baseline justify-between mt-1">
-                <span id="stat-dom" class="text-lg sm:text-2xl font-mono font-bold text-white">0%</span>
+                <span id="stat-dom" class="text-lg sm:text-2xl font-mono font-bold text-white tabular-nums">0%</span>
                 <span class="text-[10px] font-mono text-slate-400">Avg Top 3</span>
               </div>
             </div>
             <div class="bg-surface border border-stroke rounded-2xl p-3.5">
               <span class="text-[11px] font-medium text-slate-400 block">Tanggal Call</span>
               <div class="flex items-baseline justify-between mt-1">
-                <span id="label-eod" class="text-sm sm:text-lg font-mono font-bold text-white truncate">-</span>
+                <span id="label-eod" class="text-sm sm:text-lg font-mono font-bold text-white truncate tabular-nums">-</span>
                 <span class="text-[10px] font-mono text-slate-400 hidden sm:inline">08:00 WIB</span>
               </div>
             </div>
@@ -421,18 +433,18 @@
               <div class="pt-1 border-t border-stroke">
                 <label class="text-[11px] font-semibold text-slate-400 block mb-1.5">Filter Klasifikasi Sinyal</label>
                 <select id="filter-status" onchange="renderKartu()" class="w-full bg-canvas border border-stroke rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 outline-none">
-                  <option value="ALL">Semua Sinyal</option>
-                  <option value="VALID BPJS">Valid BPJS</option>
+                  <option value="ALL">Semua Sinyal Aktif</option>
+                  <option value="VALID BPJS">Valid BPJS (Lolos OB)</option>
+                  <option value="WATCHLIST PAGI">Watchlist Pagi (Pre-09:01)</option>
                   <option value="WATCHLIST">Watchlist</option>
-                  <option value="AVOID">Avoid</option>
+                  <option value="AVOID">Avoid / Lewati Gap</option>
                 </select>
               </div>
 
               <div class="bg-canvas border border-stroke rounded-xl p-3 space-y-1.5 text-[11px]">
                 <span class="font-bold text-white block">Kriteria & Validasi 09:00 WIB:</span>
-                <p class="text-slate-300 leading-relaxed">• <strong class="text-white">Skor Kelayakan ≥ 75/100</strong> (40% Winrate, 30% Dominasi Bandar ≥ 45%, 20% Jarak Modal Bandar ≤ +3%, 10% Likuiditas ≥ 5M).</p>
-                <p class="text-slate-300 leading-relaxed">• <strong class="text-white">Cek Gap Open Otomatis:</strong> Validasi harga pembukaan 09:00 WIB berjalan otomatis saat baris emiten diketuk (<strong class="text-slate-200">Detail ▼</strong>).</p>
-                <p class="text-slate-300 leading-relaxed">• Buka <button type="button" onclick="gantiMenu('history')" class="text-[#00D67E] font-semibold underline">Riwayat TP/SL</button> untuk evaluasi hasil call sebelumnya.</p>
+                <p class="text-slate-300 leading-relaxed">• <strong class="text-white">2 Tahap Validasi:</strong> Seleksi Broksum EOD sore (<strong class="text-slate-200">Watchlist Pagi</strong>) lalu verifikasi Order Book & HAKA pembukaan 08:55–09:01 WIB (<strong class="text-[#00D67E]">Valid BPJS</strong>).</p>
+                <p class="text-slate-300 leading-relaxed">• <strong class="text-white">Auto-Arsip TP/SL:</strong> Emiten yang sudah menyentuh <strong class="text-[#00D67E]">HIT TP</strong> atau <strong class="text-rose-400">HIT SL</strong> otomatis dipindahkan dari daftar aktif ke <button type="button" onclick="gantiMenu('history')" class="text-[#00D67E] font-semibold underline">Riwayat TP/SL</button>.</p>
               </div>
             </div>
 
@@ -479,8 +491,8 @@
           <div class="lg:col-span-8 lg:order-1 space-y-3.5">
             <div class="flex items-end justify-between px-1">
               <div>
-                <h2 class="text-lg font-extrabold text-white tracking-tight">Sinyal Hari Ini</h2>
-                <p class="text-xs text-slate-400">Watchlist Saham & Akumulasi Bandar</p>
+                <h2 class="text-lg font-extrabold text-white tracking-tight">Sinyal Aktif Hari Ini</h2>
+                <p class="text-xs text-slate-400">Watchlist Saham & Akumulasi Bandar • Otomatis ke Riwayat saat HIT TP/SL</p>
               </div>
               <span id="count-reguler-bpjs" class="text-[11px] font-mono text-slate-400">0 emiten</span>
             </div>
@@ -548,8 +560,8 @@
         <div class="space-y-3">
           <div class="flex items-end justify-between px-1">
             <div>
-              <h3 class="text-base font-extrabold text-white">Radar Intraday</h3>
-              <p class="text-xs text-slate-400">Watchlist Lonjakan Volume & Momentum 5 Menit • Terkunci hingga TP/SL</p>
+              <h3 class="text-base font-extrabold text-white">Radar Intraday Aktif</h3>
+              <p class="text-xs text-slate-400">Watchlist Lonjakan Volume & Momentum 5 Menit • Otomatis pindah ke Riwayat saat HIT TP/SL</p>
             </div>
             <span id="count-reguler-scalp" class="text-[11px] font-mono text-slate-400">0 emiten</span>
           </div>
@@ -612,8 +624,8 @@
         <div class="space-y-3">
           <div class="flex items-center justify-between px-1">
             <div>
-              <h3 class="text-base font-extrabold text-white">Kandidat Investment</h3>
-              <p class="text-xs text-slate-400">Ketuk baris emiten untuk melihat katalis korporasi & jejak insider • Terkunci hingga TP/SL</p>
+              <h3 class="text-base font-extrabold text-white">Kandidat Investment Aktif</h3>
+              <p class="text-xs text-slate-400">Ketuk baris emiten untuk melihat katalis korporasi & jejak insider • Otomatis pindah ke Riwayat saat HIT TP/SL</p>
             </div>
             <span id="count-investment-list" class="text-[11px] font-mono text-slate-400">0 emiten</span>
           </div>
@@ -629,20 +641,29 @@
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 class="text-base font-extrabold text-white">Riwayat Call & Evaluasi TP / SL</h2>
-              <p class="text-xs text-slate-400 mt-0.5">Arsip call sinyal beserta pencapaian Target Profit (TP) atau Cut Loss (SL).</p>
+              <p class="text-xs text-slate-400 mt-0.5">Arsip otomatis seluruh sinyal BPJS, Scalping, & Investment yang telah mencapai Target Profit (TP) atau Cut Loss (SL).</p>
             </div>
-            <div class="flex gap-3 text-xs font-mono bg-canvas px-4 py-2.5 rounded-2xl border border-stroke shrink-0">
+            <div class="flex gap-3 text-xs font-mono bg-canvas px-4 py-2.5 rounded-2xl border border-stroke shrink-0 tabular-nums">
               <div><span class="text-slate-500 block text-[10px]">Total</span><strong id="hist-total" class="text-white">0</strong></div>
               <div class="border-l border-stroke pl-3"><span class="text-slate-500 block text-[10px]">TP</span><strong id="hist-tp" class="text-[#00D67E]">0</strong></div>
               <div class="border-l border-stroke pl-3"><span class="text-slate-500 block text-[10px]">SL</span><strong id="hist-sl" class="text-rose-400">0</strong></div>
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-stroke">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-stroke">
             <div>
               <label class="text-[10px] font-mono uppercase text-slate-400 block mb-1">Cari Emiten / Tanggal Call</label>
-              <input id="search-history" type="text" placeholder="Contoh: BBCA atau 2026-11-30..." oninput="renderHistory()"
+              <input id="search-history" type="text" placeholder="Contoh: BBCA atau 2026-12-03..." oninput="renderHistory()"
                 class="w-full bg-canvas border border-stroke focus:border-[#00D67E] rounded-xl px-3 py-2 text-xs font-mono text-white outline-none" />
+            </div>
+            <div>
+              <label class="text-[10px] font-mono uppercase text-slate-400 block mb-1">Filter Kategori Sinyal</label>
+              <select id="filter-history-kategori" onchange="renderHistory()" class="w-full bg-canvas border border-stroke rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 outline-none">
+                <option value="ALL">Semua Kategori</option>
+                <option value="BPJS">Sinyal 09:00 (BPJS)</option>
+                <option value="SCALPING">Radar Scalping</option>
+                <option value="INVESTMENT">Investment (+50%)</option>
+              </select>
             </div>
             <div>
               <label class="text-[10px] font-mono uppercase text-slate-400 block mb-1">Filter Status Exit (TP / SL)</label>
@@ -704,7 +725,7 @@
                   <th class="py-3 px-4">Keterangan</th>
                 </tr>
               </thead>
-              <tbody id="tabel-funnel" class="divide-y divide-stroke font-mono"></tbody>
+              <tbody id="tabel-funnel" class="divide-y divide-stroke font-mono tabular-nums"></tbody>
             </table>
           </div>
         </div>
@@ -1014,7 +1035,7 @@
       </div>
 
       <!-- 3 Kotak Harga Utama -->
-      <div class="grid grid-cols-3 gap-2 text-xs font-mono">
+      <div class="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
         <div class="bg-[#0D2B20] border border-[#184E3A] rounded-2xl p-2.5">
           <span class="text-[10px] text-slate-300 uppercase block">Target TP</span>
           <strong id="chart-modal-tp" class="text-[#00E58B] text-sm sm:text-base font-extrabold block mt-0.5">Rp 0</strong>
@@ -1056,10 +1077,10 @@
   </div>
 
   <!-- Application Scripts (Core & Separated Modules) -->
-  <script src="./app.js?v=20261203" onerror="window.__scriptLoadErrors.push('app.js')"></script>
-  <script src="./bpjs.js?v=20261203" onerror="window.__scriptLoadErrors.push('bpjs.js')"></script>
-  <script src="./scalping.js?v=20261203b" onerror="window.__scriptLoadErrors.push('scalping.js')"></script>
-  <script src="./investment.js?v=20261203b" onerror="window.__scriptLoadErrors.push('investment.js')"></script>
+  <script src="./app.js?v=20261204" onerror="window.__scriptLoadErrors.push('app.js')"></script>
+  <script src="./bpjs.js?v=20261204" onerror="window.__scriptLoadErrors.push('bpjs.js')"></script>
+  <script src="./scalping.js?v=20261204" onerror="window.__scriptLoadErrors.push('scalping.js')"></script>
+  <script src="./investment.js?v=20261204" onerror="window.__scriptLoadErrors.push('investment.js')"></script>
 
   <!-- Boot Watchdog & Anti-Stuck Recovery Layer (Web & PWA) -->
   <script>
@@ -1141,7 +1162,6 @@
       setTimeout(function () {
         if (!isBootStillVisible()) return;
         renderBootDiagnostics();
-        // Jika belum ada sesi aktif atau SDK/RTDB timeout, arahkan otomatis ke layar Login
         var hasCurrentUser = false;
         try {
           if (typeof firebase !== 'undefined' && firebase.apps && firebase.apps.length > 0) {
@@ -1224,7 +1244,7 @@
       window.addEventListener('load', () => {
         const hadController = !!navigator.serviceWorker.controller;
 
-        navigator.serviceWorker.register('./sw.js?v=20261203').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=20261204').then((reg) => {
           reg.update().catch(() => {});
 
           document.addEventListener('visibilitychange', () => {
