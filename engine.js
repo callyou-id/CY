@@ -712,6 +712,20 @@
           daftar_sinyal: updatedSignals,
           live_price_updated_at: new Date().toISOString()
         });
+
+        // Sinkronkan juga status live BPJS ke bpjs_history tanpa menghapus arsip Scalping
+        if (bpjsObj.tanggal_bursa) {
+          const histNode = await fetchWithTimeout(`${DB}/bpjs_history/${bpjsObj.tanggal_bursa}.json`, {}, 8000)
+            .then(r => r.json())
+            .catch(() => null);
+          const preservedScalp = Array.isArray(histNode?.daftar_sinyal)
+            ? histNode.daftar_sinyal.filter(x => x && x.tipe_sinyal === "SCALPING")
+            : [];
+          await fbWrite(`bpjs_history/${bpjsObj.tanggal_bursa}`, "PATCH", {
+            daftar_sinyal: [...updatedSignals, ...preservedScalp],
+            updated_at: new Date().toISOString()
+          });
+        }
       }
 
       if (invObj && Array.isArray(invObj.daftar_investment) && invObj.daftar_investment.length > 0) {
@@ -1135,7 +1149,7 @@
     enrichedNews.sort((a, b) => {
       const imgDiff = (b.image ? 1 : 0) - (a.image ? 1 : 0);
       if (imgDiff !== 0) return imgDiff;
-      return (Date.parse(b.pubDate) || 0) - (a.pubDate) || 0;
+      return (Date.parse(b.pubDate) || 0) - (Date.parse(a.pubDate) || 0);
     });
     const finalRawNews = enrichedNews.map((item, idx) => ({ ...item, id: idx }));
 
@@ -1393,8 +1407,8 @@ Balas HANYA JSON murni:
 
     async function runInvestmentMultibaggerScan() {
       try {
-        // Kunci permanen: jika EOD ini sudah punya sinyal Investment valid dan bukan paksaan manual mode="investment", jangan timpa!
-        const forceOverwriteInv = isManualRun && inputMode === "investment";
+        // Kunci permanen: jika EOD ini sudah punya sinyal Investment valid dan bukan paksaan manual full/investment, jangan timpa!
+        const forceOverwriteInv = isManualRun && (inputMode === "investment" || inputMode === "full");
         if (hasLockedInvForEod && !forceOverwriteInv) {
           console.log(`Investment untuk EOD ${targetEod} sudah terkunci (${invOld.daftar_investment.length} emiten). Dilewati agar tidak tertimpa.`);
           invScanSucceeded = true;
@@ -2100,7 +2114,20 @@ ATURAN KETAT:
         alasan_seleksi_ai: alasanSeleksi
       };
       await fbWrite("bpjs_signals", "PUT", payload);
-      await fbWrite(`bpjs_history/${tgl}`, "PUT", payload);
+
+      // Pertahankan arsip Scalping yang sudah HIT TP/SL pada tanggal tersebut agar tidak tertimpa saat BPJS ditulis
+      const existingHistNode = await fetchWithTimeout(`${DB}/bpjs_history/${tgl}.json`, {}, 8000)
+        .then(r => r.json())
+        .catch(() => null);
+      const preservedScalpingItems = Array.isArray(existingHistNode?.daftar_sinyal)
+        ? existingHistNode.daftar_sinyal.filter(x => x && x.tipe_sinyal === "SCALPING")
+        : [];
+      const historyPayload = {
+        ...payload,
+        daftar_sinyal: [...hasil, ...preservedScalpingItems],
+        ...(Array.isArray(existingHistNode?.scalping_sinyal) ? { scalping_sinyal: existingHistNode.scalping_sinyal } : {})
+      };
+      await fbWrite(`bpjs_history/${tgl}`, "PATCH", historyPayload);
       console.log("Sinyal BPJS berhasil disimpan:", hasil.length, "emiten.");
     } else if (!iaAuthBlocked) {
       await logSystemError(
